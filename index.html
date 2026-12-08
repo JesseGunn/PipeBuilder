@@ -1,0 +1,485 @@
+<!doctype html>
+<!-- PipeBuilder. Copyright (c) 2026 Jesse Gunn. All rights reserved. Proprietary; see LICENSE.txt. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PipeBuilder</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Title bar / menu -->
+  <header class="titlebar">
+    <div class="logo">◆</div>
+    <nav class="menu">
+      <div class="menu-item" id="fileMenu">
+        <span class="menu-label">File</span>
+        <div class="dropdown">
+          <div class="dd-item" id="menuNewProject">New Project… <span class="shortcut">Ctrl+Shift+N</span></div>
+          <div class="dd-item" id="menuOpenProject">Open Project… <span class="shortcut">Ctrl+O</span></div>
+          <div class="dd-sep"></div>
+          <div class="dd-item" id="menuSave">Save Pipeline <span class="shortcut">Ctrl+S</span></div>
+          <div class="dd-item" id="menuSaveAs">Save Pipeline As… <span class="shortcut">Ctrl+Shift+S</span></div>
+          <div class="dd-item" id="menuOpenPipeline">Open Pipeline…</div>
+          <div class="dd-item" id="menuSavePremade">Save to Pre-made Pipelines…</div>
+          <div class="dd-sep"></div>
+          <div class="dd-item" id="menuSpec">Update specifications.md</div>
+        </div>
+      </div>
+      <span>Edit</span><span>View</span><span>Tools</span><span id="helpMenu" class="help-menu" title="About PipeBuilder">Help</span>
+    </nav>
+    <div class="title">PipeBuilder</div>
+  </header>
+
+  <div class="main">
+    <!-- Activity bar -->
+    <aside class="activitybar">
+      <button class="activity active" data-view="explorerView" title="Explorer">🗀</button>
+      <button class="activity" data-view="channelsView" title="Channels">⧉</button>
+      <button class="activity" data-view="pipelinesView" title="Pre-made pipelines">⛓</button>
+      <button class="activity activity-text" data-view="binsView" title="Bins: Python scripts in the project's bin/ folder">py</button>
+      <div class="spacer"></div>
+      <button class="activity" title="Settings">⚙</button>
+    </aside>
+
+    <!-- Left: file explorer -->
+    <aside class="sidebar" id="sidebar">
+      <div class="view" id="explorerView">
+        <div class="panel-header">EXPLORER</div>
+        <div id="projectSection" hidden>
+          <div class="section-header" id="projectName"></div>
+          <ul class="tree" id="fileTree"></ul>
+        </div>
+        <div class="empty-state" id="noProject">
+          <p>No project is open.</p>
+          <button id="emptyNewProject" class="primary">New Project</button>
+          <button id="emptyOpenProject">Open Project</button>
+        </div>
+      </div>
+
+      <div class="view" id="channelsView" hidden>
+        <div class="panel-header">CHANNELS</div>
+        <div class="search-box">
+          <input type="search" id="channelSearch" placeholder="Search channels (name, tool, type…)" spellcheck="false" />
+        </div>
+        <div class="new-block-row">
+          <button id="newBlock" title="Make your own block. It's saved in the open project's blocks/ folder.">＋ New block…</button>
+        </div>
+        <p class="hint">Drag a module onto the grid to add its block. Drag from an output triangle to another block's input to connect them (types must match). Right-click a block to edit its script. Click a file to view it.</p>
+        <ul class="tree" id="channelTree"></ul>
+      </div>
+
+      <div class="view" id="pipelinesView" hidden>
+        <div class="panel-header">PRE-MADE PIPELINES</div>
+        <div class="new-block-row">
+          <button id="savePremade" title="Save the pipeline on the grid as a pre-made pipeline, so it can be dragged onto the grid of any project">＋ Save grid as a pipeline…</button>
+        </div>
+        <p class="hint">Drag a pipeline onto the grid to add all of its blocks and connections. Click a file to view it.</p>
+        <ul class="tree" id="pipelineTree"></ul>
+      </div>
+
+      <div class="view" id="binsView" hidden>
+        <div class="panel-header">BINS</div>
+        <div class="new-block-row">
+          <button id="newBin" title="Write a Python script. It's saved in the open project's bin/ folder.">＋ New script…</button>
+        </div>
+        <p class="hint">Python scripts in the project's <code>bin/</code> folder. Nextflow puts <code>bin/</code> on the PATH of every step, so a block can run a script by its name. Click a script to edit it; use <b>Make block…</b> to turn it into a block for the grid.</p>
+        <ul class="bin-list" id="binList"></ul>
+        <p class="hint" id="binsEmpty" hidden></p>
+      </div>
+    </aside>
+    <div class="splitter" data-target="sidebar" data-side="left"></div>
+
+    <!-- Center: workspace -->
+    <section class="editor">
+      <div class="tabs" id="tabs">
+        <!-- The pipeline tab is pinned: always first, can't be closed -->
+        <div class="tab pinned active" data-key="pipeline" title="Pipeline workspace (pinned)">
+          <span class="tab-icon">◈</span><span class="tab-label">Pipeline</span><span class="dirty" id="dirtyDot" title="Unsaved changes" hidden>●</span><span class="pin">📌</span>
+        </div>
+      </div>
+      <div class="workspace" id="workspace">
+        <canvas id="grid"></canvas>
+        <div class="run-bar">
+          <span class="docker-state" id="dockerState" title="Docker status"><span class="dot"></span><span class="docker-label">Docker</span></span>
+          <button id="savePipeline" title="Save the pipeline on the grid (Ctrl+S)">💾 Save</button>
+          <select id="runTarget" title="Where to run the pipeline">
+            <option value="local">Stub run · this computer (Docker)</option>
+            <option value="remote-stub">Stub run · SSH host</option>
+            <option value="remote-run">Run · SSH host</option>
+          </select>
+          <button id="remoteSettingsBtn" title="Remote (SSH) settings: host, folder, scheduler">⚙</button>
+          <button id="runStub" title="Run the pipeline on the grid as a Nextflow stub run in Docker">▶ Stub run</button>
+        </div>
+        <div class="zoom-controls" id="zoomControls">
+          <button id="zoomOut" title="Zoom out (−)">−</button>
+          <button id="zoomLevel" title="Reset to 100% (0)">100%</button>
+          <button id="zoomIn" title="Zoom in (+)">+</button>
+          <span class="zc-sep"></span>
+          <button id="zoomFit" title="Fit all blocks (F)">⤢</button>
+        </div>
+        <div class="empty-hint" id="emptyHint">
+          Drag a module from <b>Channels</b> or a pipeline from <b>Pre-made pipelines</b> onto the grid
+        </div>
+      </div>
+
+      <!-- Read-only view of a file from the sidebar -->
+      <div class="script-editor" id="fileViewer" hidden>
+        <div class="script-header">
+          <div>
+            <div class="script-title" id="fileTitle"></div>
+            <div class="script-note" id="fileNote"></div>
+          </div>
+          <div class="view-toggle" id="fileModeToggle" hidden>
+            <button data-mode="preview" title="Show the Markdown formatted (Ctrl+Shift+V)">Preview</button>
+            <button data-mode="source" title="Show the Markdown source (Ctrl+Shift+V)">Source</button>
+          </div>
+          <span class="script-badge">Read-only</span>
+        </div>
+        <div class="script-main">
+          <div class="script-body" id="fileSource">
+            <pre class="gutter" id="fileGutter"></pre>
+            <textarea id="fileText" spellcheck="false" wrap="off" readonly></textarea>
+          </div>
+          <div class="md-view" id="fileMd" hidden>
+            <aside class="md-toc" id="fileToc"></aside>
+            <article class="md-body" id="fileMdBody"></article>
+          </div>
+        </div>
+      </div>
+
+      <!-- Editor for a script in the project's bin/ folder (Bins tab) -->
+      <div class="script-editor" id="binEditor" hidden>
+        <div class="script-header">
+          <div>
+            <div class="script-title bin-title" id="binTitle"></div>
+            <div class="script-note" id="binNote"></div>
+          </div>
+          <span class="script-badge" id="binBadge"></span>
+          <button id="binCheck" title="Look for Python syntax errors (uses the Python on this computer; nothing is run)">✓ Check</button>
+          <button id="binMakeBlock" title="Turn this script into a block you can drag onto the grid">Make block…</button>
+          <button id="binSave" title="Save to bin/ (Ctrl+S)">Save</button>
+        </div>
+        <div class="script-main">
+          <div class="script-body">
+            <pre class="gutter" id="binGutter"></pre>
+            <textarea id="binText" spellcheck="false" wrap="off"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- Script editor for one block (opened with right-click) -->
+      <div class="script-editor" id="scriptEditor" hidden>
+        <div class="script-header">
+          <div>
+            <div class="script-title" id="scriptTitle"></div>
+            <div class="script-note">Changes apply only to this block. The base pre-module is never changed.</div>
+          </div>
+          <span class="script-badge" id="scriptBadge"></span>
+          <button id="scriptReset">Reset to base</button>
+        </div>
+        <div class="script-main">
+          <div class="script-body">
+            <pre class="gutter" id="scriptGutter"></pre>
+            <textarea id="scriptText" spellcheck="false" wrap="off"></textarea>
+          </div>
+          <aside class="script-info" id="scriptInfo"></aside>
+        </div>
+      </div>
+      <!-- Bottom panel: run Output and the Terminal (drag its top edge to resize, Ctrl+` for the terminal) -->
+      <div class="output-panel" id="outputPanel" data-panel="output" hidden>
+        <div class="panel-resizer" id="panelResizer" title="Drag to resize"></div>
+        <div class="output-header">
+          <span class="panel-tab active" data-panel="output">OUTPUT</span>
+          <span class="panel-tab" data-panel="terminal" title="Terminal (Ctrl+`)">TERMINAL</span>
+          <span class="run-state output-only" id="runState"></span>
+          <span class="spacer"></span>
+          <button id="runViewMain" class="output-only" hidden>View main.nf</button>
+          <button id="runOpenFolder" class="output-only" hidden>Open project folder</button>
+          <button id="runStop" class="output-only" hidden>■ Stop</button>
+          <button id="termNew" class="terminal-only" title="Close this terminal and start a new one">＋ New terminal</button>
+          <button id="termKill" class="terminal-only" title="Close the terminal">🗑</button>
+          <button id="outputClose" title="Close panel">×</button>
+        </div>
+        <div class="output-notice output-only" id="dockerNotice" hidden>
+          <span id="dockerNoticeText"></span>
+          <button id="startDocker">Start Docker Desktop</button>
+        </div>
+        <pre class="output-log output-only" id="outputLog"></pre>
+        <div class="terminal-host terminal-only" id="terminalHost"></div>
+      </div>
+    </section>
+
+    <!-- Right: inspector panel -->
+    <div class="splitter" data-target="toolpanel" data-side="right"></div>
+    <aside class="toolpanel" id="toolpanel">
+      <div class="panel-header">SELECTION</div>
+      <div class="props" id="selectionPanel">
+        <p class="muted" id="selectionEmpty">Click a block or connection to select it.</p>
+        <div id="selectionInfo" hidden>
+          <div class="sel-title" id="selTitle"></div>
+          <div class="sel-ports" id="selPorts"></div>
+          <div class="custom-settings" id="customSettings"></div>
+          <div class="sel-row" id="selScriptRow"><span>Script</span><span id="selScript"></span></div>
+          <div class="btn-row">
+            <button id="selEdit">Edit script</button>
+            <button id="selDelete">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-header">CUSTOM BLOCKS</div>
+      <p class="hint">Drag onto the grid. Select one to see how it works and change its settings.</p>
+      <div class="custom-block-list" id="customBlockList"></div>
+
+      <div class="panel-header">WORKSPACE</div>
+      <div class="props">
+        <label class="check"><input type="checkbox" id="snap" checked /> Snap blocks to grid</label>
+        <button id="clearAll" class="wide">Clear workspace</button>
+      </div>
+
+      <div class="panel-header">CONTROLS</div>
+      <dl class="controls">
+        <dt>Drag empty space</dt><dd>Pan</dd>
+        <dt>Scroll wheel</dt><dd>Zoom at cursor</dd>
+        <dt>Shift + scroll</dt><dd>Pan sideways</dd>
+        <dt>Drag a block</dt><dd>Move it</dd>
+        <dt>Drag an output triangle</dt><dd>Connect</dd>
+        <dt>Right-click block</dt><dd>Edit its script</dd>
+        <dt>Delete</dt><dd>Remove selected</dd>
+        <dt>Arrow keys</dt><dd>Pan</dd>
+        <dt>F</dt><dd>Fit all blocks</dd>
+        <dt>0 &nbsp;/&nbsp; + &nbsp;/&nbsp; −</dt><dd>100% / zoom</dd>
+      </dl>
+    </aside>
+  </div>
+
+  <!-- Status bar -->
+  <footer class="statusbar">
+    <span id="statusCounts">0 blocks · 0 connections</span>
+    <span id="statusPos">X: 0  Y: 0</span>
+    <span id="statusMsg"></span>
+    <span class="right status-button" id="statusTerminal" title="Show or hide the terminal (Ctrl+`)">⌨ Terminal</span>
+    <span class="right" id="statusZoom">100%</span>
+  </footer>
+
+  <!-- New Project dialog -->
+  <div class="modal-backdrop" id="newProjectModal" hidden>
+    <div class="modal" role="dialog" aria-labelledby="npTitle">
+      <div class="modal-title" id="npTitle">New Nextflow Project</div>
+      <div class="modal-body">
+        <label class="field">Project name
+          <input type="text" id="npName" value="my-pipeline" spellcheck="false" />
+        </label>
+        <label class="field">Location
+          <div class="field-row">
+            <input type="text" id="npLocation" placeholder="Choose a folder…" readonly />
+            <button id="npBrowse">Browse…</button>
+          </div>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="npSubfolder" checked />
+          Create a new folder for the project
+        </label>
+        <div class="np-preview">
+          <div class="np-path" id="npPath"></div>
+          <ul>
+            <li>⬢ main.nf</li>
+            <li>ⓜ specifications.md</li>
+            <li>📁 modules/</li>
+            <li>📁 bin/</li>
+            <li>📁 data/</li>
+          </ul>
+        </div>
+        <div class="np-error" id="npError"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="npCancel">Cancel</button>
+        <button id="npCreate" class="primary" disabled>Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote (SSH) settings, saved in <project>/.pipebuilder/remote.json -->
+  <div class="modal-backdrop" id="remoteModal" hidden>
+    <div class="modal" role="dialog" aria-labelledby="rmTitle">
+      <div class="modal-title" id="rmTitle">Run on an SSH host</div>
+      <div class="modal-body">
+        <label class="field">Host (from your SSH config, or user@hostname)
+          <input type="text" id="rmHost" list="rmHosts" placeholder="cluster.example.edu" spellcheck="false" />
+          <datalist id="rmHosts"></datalist>
+        </label>
+        <label class="field">Folder on the host (the project is copied here)
+          <input type="text" id="rmDir" spellcheck="false" />
+        </label>
+        <label class="field">Setup commands (run before nextflow, one per line)
+          <textarea id="rmSetup" rows="2" spellcheck="false"></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field" style="flex: 0 0 130px">Scheduler
+            <select id="rmScheduler">
+              <option value="sge">SGE (qsub)</option>
+              <option value="slurm">Slurm (sbatch)</option>
+            </select>
+          </label>
+          <label class="field" style="flex: 1">Job options
+            <input type="text" id="rmSubmit" placeholder="-P myproject -l h_rt=12:00:00" spellcheck="false" />
+          </label>
+        </div>
+        <label class="field">Profile for real runs (-profile, from your nextflow.config)
+          <input type="text" id="rmProfile" placeholder="e.g. cluster (empty: none)" spellcheck="false" />
+        </label>
+        <div class="rm-note">Uses your SSH key: check that <code>ssh host</code> logs in without a password. Files over 50 MB, work/ and results/ aren't copied.</div>
+        <div class="rm-test" id="rmTestResult"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="rmTest" style="margin-right: auto">Test connection</button>
+        <button id="rmCancel">Cancel</button>
+        <button id="rmSave" class="primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New / edit block dialog: writes main.nf and description.md into <project>/blocks/ -->
+  <!-- Save the grid to the pre-made pipelines -->
+  <div class="modal-backdrop" id="premadeModal" hidden>
+    <div class="modal" role="dialog" aria-labelledby="premadeTitle">
+      <div class="modal-title" id="premadeTitle">Save to pre-made pipelines</div>
+      <div class="modal-body">
+        <label class="field">Name
+          <input type="text" id="premadeName" placeholder="e.g. Bacterial genome assembly" spellcheck="false" />
+        </label>
+        <label class="field">Description
+          <textarea id="premadeDesc" rows="4" placeholder="What the pipeline does. Shown when hovering it in the list, and at the top of its README.md."></textarea>
+        </label>
+        <div class="np-preview"><div class="np-path" id="premadePath"></div></div>
+        <div class="np-error info" id="premadeInfo"></div>
+        <div class="np-error" id="premadeError"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="premadeCancel">Cancel</button>
+        <button id="premadeSave" class="primary" disabled>Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Demo edition: features that are locked -->
+  <div class="modal-backdrop" id="lockedModal" hidden>
+    <div class="modal" role="dialog" aria-labelledby="lockedTitle">
+      <div class="modal-title" id="lockedTitle">🔒 Locked in demo</div>
+      <div class="modal-body"><p id="lockedText"></p></div>
+      <div class="modal-actions">
+        <button id="lockedOk" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New script (Bins tab) -->
+  <div class="modal-backdrop" id="binModal" hidden>
+    <div class="modal" role="dialog" aria-labelledby="binModalTitle">
+      <div class="modal-title" id="binModalTitle">New script</div>
+      <div class="modal-body">
+        <label class="field">File name
+          <input type="text" id="binName" placeholder="e.g. circos_plot" spellcheck="false" />
+        </label>
+        <div class="field">Start from
+          <div class="bin-templates" id="binTemplates"></div>
+        </div>
+        <div class="np-preview"><div class="np-path" id="binPath"></div></div>
+        <div class="np-error" id="binError"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="binCancel">Cancel</button>
+        <button id="binCreate" class="primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="blockModal" hidden>
+    <div class="modal block-modal" role="dialog" aria-labelledby="bkTitle">
+      <div class="modal-title" id="bkTitle">New block</div>
+      <div class="block-modal-body">
+        <div class="bk-form">
+          <div class="bk-grid">
+            <label class="field">Name
+              <input type="text" id="bkLabel" placeholder="e.g. Salmon Quant" spellcheck="false" />
+            </label>
+            <label class="field">Folder
+              <select id="bkCategory"></select>
+            </label>
+          </div>
+          <div class="bk-id" id="bkId"></div>
+          <label class="field">What it does
+            <textarea id="bkSummary" rows="2" placeholder="One or two sentences shown in the inspector and used by search."></textarea>
+          </label>
+
+          <div class="bk-section">Inputs <span class="bk-hint">one port each, in this order · the first one's ID (sample name) is passed on to the outputs</span></div>
+          <div id="bkInputs" class="bk-rows"></div>
+          <button class="bk-add" id="bkAddInput">＋ Add input</button>
+
+          <div class="bk-section">Outputs <span class="bk-hint">file name pattern, e.g. ${sample_id}.bam or *.html</span></div>
+          <div id="bkOutputs" class="bk-rows"></div>
+          <button class="bk-add" id="bkAddOutput">＋ Add output</button>
+
+          <div class="bk-section">Software</div>
+          <div class="bk-grid">
+            <label class="field">Conda package(s)
+              <div class="field-row">
+                <input type="text" id="bkConda" placeholder="bioconda::samtools=1.25" spellcheck="false" />
+                <button id="bkLookup" title="Find the latest version on Bioconda / conda-forge and its BioContainers image">Find latest</button>
+              </div>
+            </label>
+            <label class="field">Container image
+              <input type="text" id="bkContainer" placeholder="quay.io/biocontainers/samtools:1.25--h9dcdb79_0" spellcheck="false" />
+            </label>
+          </div>
+          <div class="bk-grid">
+            <label class="field">Homepage
+              <input type="text" id="bkHomepage" placeholder="https://…" spellcheck="false" />
+            </label>
+            <label class="field">Resources
+              <select id="bkResources">
+                <option value="process_single">Single (1 CPU)</option>
+                <option value="process_low">Low</option>
+                <option value="process_medium" selected>Medium</option>
+                <option value="process_high">High</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="bk-section">Command <span class="bk-hint">bash · ${name} inserts an input or setting · write \$ for a shell variable (\$1, \$HOME)</span></div>
+          <div class="bk-vars" id="bkVars"></div>
+          <textarea id="bkCommand" rows="6" spellcheck="false" placeholder="samtools sort -@ ${task.cpus} ${args} -o ${sample_id}.sorted.bam ${bam}"></textarea>
+
+          <div class="bk-section">Options <span class="bk-hint">documentation only · users pass them through ext.args</span></div>
+          <div id="bkParams" class="bk-rows"></div>
+          <button class="bk-add" id="bkAddParam">＋ Add option</button>
+        </div>
+        <div class="bk-preview">
+          <div class="bk-preview-tabs">
+            <button class="active" data-file="main.nf">main.nf</button>
+            <button data-file="description.md">description.md</button>
+          </div>
+          <pre id="bkPreview"></pre>
+        </div>
+      </div>
+      <div class="np-error" id="bkError"></div>
+      <div class="modal-actions">
+        <button id="bkDelete" class="danger" hidden>Delete block</button>
+        <span class="spacer"></span>
+        <button id="bkCancel">Cancel</button>
+        <button id="bkSave" class="primary">Save block</button>
+      </div>
+    </div>
+  </div>
+
+  <datalist id="bkTypeList"></datalist>
+
+  <script src="vendor/marked.umd.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

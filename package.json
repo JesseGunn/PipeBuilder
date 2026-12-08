@@ -1,0 +1,64 @@
+{
+  "name": "pipebuilder",
+  "productName": "PipeBuilder",
+  "version": "0.2.0",
+  "description": "PipeBuilder desktop application",
+  "author": "Jesse Gunn",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "copyright": "Copyright © 2026 Jesse Gunn. All rights reserved.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:demo": "electron . --demo",
+    "dist": "electron-builder --win",
+    "dist:demo": "node build-demo.js"
+  },
+  "build": {
+    "appId": "com.pipebuilder.app",
+    "productName": "PipeBuilder",
+    "copyright": "Copyright © 2026 Jesse Gunn. All rights reserved.",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "runner.js",
+      "remote.js",
+      "terminal.js",
+      "index.html",
+      "styles.css",
+      "app.js",
+      "LICENSE.txt",
+      "vendor/**/*",
+      "channels/**/*",
+      "pipelines/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "license": "LICENSE.txt",
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "portable": {
+      "artifactName": "PipeBuilder-${version}-Portable.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "@xterm/xterm": "^6.0.0",
+    "@xterm/addon-fit": "^0.11.0"
+  },
+  "dependencies": {
+    "@lydell/node-pty": "^1.2.0-beta.18"
+  }
+}
