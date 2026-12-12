@@ -3,7 +3,7 @@
 // Proprietary and confidential. Copying, modifying or distributing this file, in whole or in part,
 // without the written permission of the copyright holder is prohibited. See LICENSE.txt.
 
-const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net, clipboard } = require("electron");
 const { pathToFileURL } = require("url");
 
 // pbview://project/<path>, pbview://channels/<path> and pbview://pipelines/<id>/<path> serve files to the
@@ -784,6 +784,120 @@ ipcMain.handle("project:chooseAndAddFiles", async (event, destRel) => {
   } catch (err) {
     return { ok: false, error: err.message };
   }
+});
+
+// Make file: a new file (with starter text) or folder in a project folder. name may hold "/" to make
+// folders on the way (e.g. "scripts/plot.R"). An existing file is never overwritten.
+const BAD_NAME = /[<>:"\\|?*\x00-\x1f]/;
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
+function checkName(p) {
+  if (!p) throw new Error("Type a name.");
+  if (p === "." || p === "..") throw new Error("A name can't be . or ..");
+  if (BAD_NAME.test(p) || p.includes("/")) throw new Error('A name can\'t contain < > : " / \\ | ? *');
+  if (/[. ]$/.test(p)) throw new Error("A name can't end with a dot or a space.");
+  if (RESERVED.test(p)) throw new Error(`${p} is a name Windows keeps for itself.`);
+}
+ipcMain.handle("project:makeFile", async (_event, destRel, name, content, isFolder) => {
+  try {
+    if (!currentProject) throw new Error("No project is open.");
+    const parts = String(name || "").trim().split("/").map((p) => p.trim());
+    if (!parts.length || parts.some((p) => !p)) throw new Error("Type a name.");
+    parts.forEach(checkName);
+    const root = path.resolve(currentProject);
+    const dest = path.resolve(root, String(destRel || ""));
+    if (dest !== root && !dest.startsWith(root + path.sep)) throw new Error("That folder is outside the project.");
+    const full = path.resolve(dest, ...parts);
+    if (!full.startsWith(root + path.sep)) throw new Error("That's outside the project.");
+    if (await exists(full)) throw new Error(`${parts.join("/")} already exists here.`);
+    if (isFolder) await fs.mkdir(full, { recursive: true });
+    else {
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, String(content ?? ""), { flag: "wx" });
+    }
+    return { ok: true, path: path.relative(root, full).split(path.sep).join("/") };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// ---------- Explorer right-click actions: rename, delete, cut/copy/paste, duplicate, reveal ----------
+// Paths are relative to the project ("/" separated). Nothing outside the project can be touched,
+// and the project folder itself can't be renamed, moved or deleted.
+function projectItem(rel, allowRoot = false) {
+  if (!currentProject) throw new Error("No project is open.");
+  const root = path.resolve(currentProject);
+  const full = path.resolve(root, String(rel || ""));
+  if (full === root ? !allowRoot : !full.startsWith(root + path.sep)) throw new Error("That's outside the project.");
+  return { root, full, rel: (r) => path.relative(root, r).split(path.sep).join("/") };
+}
+// "plot.R" -> "plot copy.R", "plot copy 2.R" …
+async function copyName(dir, name) {
+  const ext = path.extname(name), base = name.slice(0, name.length - ext.length) || name;
+  const e = base === name ? "" : ext;
+  let candidate = `${base} copy${e}`;
+  for (let n = 2; await exists(path.join(dir, candidate)); n++) candidate = `${base} copy ${n}${e}`;
+  return candidate;
+}
+const handle = (channel, fn) => ipcMain.handle(channel, async (event, ...args) => {
+  try { return await fn(event, ...args); } catch (err) { return { ok: false, error: err.message }; }
+});
+
+handle("project:rename", async (_e, rel, newName) => {
+  const { full, rel: toRel } = projectItem(rel);
+  const name = String(newName || "").trim();
+  checkName(name);
+  if (!(await exists(full))) throw new Error("It no longer exists.");
+  const target = path.join(path.dirname(full), name);
+  if (target === full) return { ok: true, path: toRel(full), unchanged: true };
+  // A change of case only (plot.r -> plot.R) is the same file on Windows: allow it
+  if (target.toLowerCase() !== full.toLowerCase() && await exists(target)) throw new Error(`${name} already exists here.`);
+  await fs.rename(full, target);
+  return { ok: true, path: toRel(target) };
+});
+
+handle("project:trash", async (_e, rel) => {
+  const { full } = projectItem(rel);
+  if (!(await exists(full))) throw new Error("It no longer exists.");
+  await shell.trashItem(full);
+  return { ok: true };
+});
+
+// Paste: copy or move srcRel into the folder destRel ("" = project root)
+handle("project:paste", async (_e, srcRel, destRel, mode) => {
+  const { full: src, rel: toRel } = projectItem(srcRel);
+  const { full: dest } = projectItem(destRel, true);
+  if (!(await exists(src))) throw new Error(`${path.basename(src)} no longer exists.`);
+  const destStat = await fs.stat(dest).catch(() => null);
+  if (!destStat?.isDirectory()) throw new Error("That folder no longer exists.");
+  if (dest === src || dest.startsWith(src + path.sep)) throw new Error(`Can't put ${path.basename(src)} inside itself.`);
+  if (mode === "move") {
+    if (path.dirname(src) === dest) return { ok: true, path: toRel(src), unchanged: true };
+    const target = path.join(dest, path.basename(src));
+    if (await exists(target)) throw new Error(`${path.basename(src)} already exists in ${toRel(dest) || "the project folder"}. Rename one of them first.`);
+    try { await fs.rename(src, target); } catch (err) {
+      if (err.code !== "EXDEV") throw err;
+      await fs.cp(src, target, { recursive: true }); // another drive: copy, then remove
+      await fs.rm(src, { recursive: true, force: true });
+    }
+    return { ok: true, path: toRel(target) };
+  }
+  let name = path.basename(src);
+  if (await exists(path.join(dest, name))) name = await copyName(dest, name);
+  const target = path.join(dest, name);
+  await fs.cp(src, target, { recursive: true, errorOnExist: true, force: false });
+  return { ok: true, path: toRel(target) };
+});
+
+handle("project:reveal", async (_e, rel) => {
+  const { full, root } = projectItem(rel, true);
+  if (full === root) { await shell.openPath(root); return { ok: true }; }
+  shell.showItemInFolder(full);
+  return { ok: true };
+});
+
+handle("app:copyText", async (_e, text) => {
+  clipboard.writeText(String(text ?? ""));
+  return { ok: true };
 });
 
 // Re-read the open project's files (e.g. after a run wrote main.nf and modules/)

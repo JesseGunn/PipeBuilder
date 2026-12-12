@@ -42,7 +42,14 @@ const fileIcon = (name) => {
   if (name.endsWith(".nf")) return "⬢";
   if (name.endsWith(".md")) return "ⓜ";
   if (name.endsWith(".json")) return "{}";
-  if (/\.(png|jpe?g|gif|svg)$/i.test(name)) return "▣";
+  if (/\.(png|jpe?g|gif|svg|webp|bmp)$/i.test(name)) return "▣";
+  if (/\.(r|rmd|qmd)$/i.test(name)) return "Ⓡ";
+  if (/\.ipynb$/i.test(name)) return "Ⓙ";
+  if (/\.py$/i.test(name)) return "Ⓟ";
+  if (/\.(sh|bash)$/i.test(name)) return "$";
+  if (/\.(csv|tsv)$/i.test(name)) return "▦";
+  if (/\.(ya?ml|config)$/i.test(name)) return "⚙";
+  if (/\.html?$/i.test(name)) return "◇";
   return "▤";
 };
 
@@ -100,6 +107,7 @@ function fileList(files, depth, onOpen) {
 const openFolders = new Set();
 const parentDir = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 const ADD_FILES_HINT = "Drop files here from File Explorer, or Alt+click to add files";
+const TREE_DRAG = "application/x-pipebuilder-path"; // a row dragged within the Explorer
 
 function renderTree(nodes, parent, depth = 0) {
   for (const node of nodes) {
@@ -108,6 +116,13 @@ function renderTree(nodes, parent, depth = 0) {
     const row = treeRow(depth, { chevron: isFolder ? "▸" : "", icon: isFolder ? "📁" : fileIcon(node.name), name: node.name });
     // Where files dropped on (or added from) this row go: the folder itself, or a file's folder
     row.dataset.dest = isFolder ? node.path : parentDir(node.path);
+    row.dataset.path = node.path;
+    // Drag onto another folder to move it there (Ctrl: copy)
+    row.draggable = true;
+    row.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setData(TREE_DRAG, node.path);
+      e.dataTransfer.effectAllowed = "copyMove";
+    });
     li.appendChild(row);
     if (isFolder) {
       row.title = `${node.path}\n${ADD_FILES_HINT}`;
@@ -139,6 +154,7 @@ function renderTree(nodes, parent, depth = 0) {
 function redrawTree(project) {
   const treeEl = $("fileTree");
   treeEl.replaceChildren();
+  latestTree = project.tree || [];
   renderTree(project.tree, treeEl);
 }
 
@@ -162,7 +178,8 @@ async function addFilesWithDialog(dest) {
 {
   const section = $("projectSection");
   let highlighted = null;
-  const isFileDrag = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  const isTreeDrag = (e) => [...(e.dataTransfer?.types || [])].includes(TREE_DRAG);
+  const isFileDrag = (e) => !isTreeDrag(e) && [...(e.dataTransfer?.types || [])].includes("Files");
   const dropTarget = (e) => {
     const row = e.target.closest?.("#fileTree .row");
     if (!row) return { dest: "", el: section };
@@ -178,15 +195,28 @@ async function addFilesWithDialog(dest) {
     el?.classList.add("drop-target");
   };
   section.addEventListener("dragover", (e) => {
-    if (!isFileDrag(e) || !currentProject) return;
+    if (!(isFileDrag(e) || isTreeDrag(e)) || !currentProject) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
+    e.dataTransfer.dropEffect = isTreeDrag(e) && !e.ctrlKey ? "move" : "copy";
     highlight(dropTarget(e).el);
   });
   section.addEventListener("dragleave", (e) => {
     if (!section.contains(e.relatedTarget)) highlight(null);
   });
   section.addEventListener("drop", async (e) => {
+    if (isTreeDrag(e) && currentProject) {
+      e.preventDefault();
+      highlight(null);
+      const src = e.dataTransfer.getData(TREE_DRAG);
+      const { dest } = dropTarget(e);
+      if (!src || underPath(dest, src) || (!e.ctrlKey && parentDir(src) === dest)) return; // dropped where it already is, or on itself
+      const saved = treeClipboard;
+      treeClipboard = { rel: src, mode: e.ctrlKey ? "copy" : "move" };
+      await pasteInto(dest);
+      if (saved && saved.rel !== src) treeClipboard = saved; // dragging doesn't replace what was cut or copied
+      markCutRow();
+      return;
+    }
     if (!isFileDrag(e) || !currentProject) return;
     e.preventDefault();
     highlight(null);
@@ -200,6 +230,436 @@ async function addFilesWithDialog(dest) {
     if (!e.altKey || !currentProject || e.target.closest("#fileTree .row")) return;
     addFilesWithDialog("");
   });
+}
+
+// ---------- Make file ----------
+// "+ Make file" (or right-clicking a row) lists common file types. The new name is typed into the tree,
+// in the selected folder (a selected file: its folder; nothing selected: the project root).
+let latestTree = []; // the project's files as last shown, to suggest names that aren't taken
+const today = () => new Date().toISOString().slice(0, 10);
+const FILE_TEMPLATES = [
+  { id: "folder", label: "Folder", icon: "📁", name: "new_folder", folder: true },
+  "-",
+  { id: "txt", label: "Text file", ext: ".txt", name: "notes.txt", content: "" },
+  { id: "md", label: "Markdown", ext: ".md", name: "README.md", content: () => "# Title\n\n" },
+  "-",
+  { id: "r", label: "R script", ext: ".R", name: "script.R",
+    content: () => `# ${today()}\n# What this script does:\n\nlibrary(tidyverse)\n\n` },
+  { id: "rmd", label: "R Markdown", ext: ".Rmd", name: "analysis.Rmd",
+    content: () => `---\ntitle: "Analysis"\nauthor: ""\ndate: "${today()}"\noutput: html_document\n---\n\n` +
+      "```{r setup, include=FALSE}\nknitr::opts_chunk$set(echo = TRUE)\nlibrary(tidyverse)\n```\n\n## Introduction\n\n" +
+      "```{r}\n\n```\n" },
+  { id: "qmd", label: "Quarto document", ext: ".qmd", name: "report.qmd",
+    content: () => `---\ntitle: "Report"\nformat: html\n---\n\n## Introduction\n\n\`\`\`{r}\n\n\`\`\`\n` },
+  "-",
+  { id: "py", label: "Python script", ext: ".py", name: "script.py",
+    content: () => '#!/usr/bin/env python3\n"""What this script does."""\n\nimport argparse\n\n\n' +
+      'def main():\n    parser = argparse.ArgumentParser(description=__doc__)\n    args = parser.parse_args()\n\n\n' +
+      'if __name__ == "__main__":\n    main()\n' },
+  { id: "ipynb", label: "Jupyter notebook", ext: ".ipynb", name: "notebook.ipynb",
+    content: () => JSON.stringify({
+      cells: [{ cell_type: "code", execution_count: null, id: Math.random().toString(16).slice(2, 10).padEnd(8, "0"),
+        metadata: {}, outputs: [], source: [] }],
+      metadata: { kernelspec: { display_name: "Python 3", language: "python", name: "python3" }, language_info: { name: "python" } },
+      nbformat: 4, nbformat_minor: 5,
+    }, null, 1) + "\n" },
+  "-",
+  { id: "sh", label: "Shell script", ext: ".sh", name: "run.sh", content: () => "#!/bin/bash\nset -euo pipefail\n\n" },
+  { id: "nf", label: "Nextflow script", ext: ".nf", name: "workflow.nf",
+    content: () => "#!/usr/bin/env nextflow\n\nprocess EXAMPLE {\n    input:\n    path x\n\n    output:\n    path 'out.txt'\n\n" +
+      "    script:\n    \"\"\"\n    cat $x > out.txt\n    \"\"\"\n}\n\nworkflow {\n}\n" },
+  { id: "config", label: "Nextflow config", ext: ".config", name: "custom.config",
+    content: () => "// Extra settings. Use it with: nextflow run main.nf -c custom.config\n\nprocess {\n}\n" },
+  "-",
+  { id: "csv", label: "CSV table", ext: ".csv", name: "samplesheet.csv", content: () => "sample,fastq_1,fastq_2\n" },
+  { id: "tsv", label: "TSV table", ext: ".tsv", name: "table.tsv", content: "" },
+  { id: "json", label: "JSON", ext: ".json", name: "data.json", content: () => "{\n}\n" },
+  { id: "yml", label: "YAML", ext: ".yml", name: "config.yml", content: "" },
+  "-",
+  { id: "conda", label: "Conda environment", ext: ".yml", name: "environment.yml",
+    content: () => "name: myenv\nchannels:\n  - conda-forge\n  - bioconda\ndependencies:\n  - python=3.12\n" },
+  { id: "docker", label: "Dockerfile", ext: "", name: "Dockerfile",
+    content: () => "FROM mambaorg/micromamba:latest\n\n# RUN micromamba install -y -n base -c conda-forge -c bioconda <tools> && micromamba clean -a -y\n" },
+  { id: "gitignore", label: ".gitignore", ext: "", name: ".gitignore",
+    content: () => "# Nextflow\nwork/\n.nextflow/\n.nextflow.log*\n\n# Results and caches\nresults/\n__pycache__/\n.ipynb_checkpoints/\n.Rhistory\n.RData\n" },
+  "-",
+  { id: "other", label: "Other file…", icon: "▤", ext: "", name: "untitled", content: "", hint: "type the name with any extension" },
+];
+
+// Children of a project folder ("" = root) in the tree as last shown
+function folderChildren(rel) {
+  let nodes = latestTree;
+  for (const part of rel ? rel.split("/") : []) {
+    nodes = nodes.find((n) => n.type === "folder" && n.name === part)?.children;
+    if (!nodes) return [];
+  }
+  return nodes;
+}
+// "script.R" -> "script_2.R" … if the name is taken
+function freeName(rel, name) {
+  const taken = new Set(folderChildren(rel).map((n) => n.name.toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  const dot = name.lastIndexOf(".");
+  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let n = 2; ; n++) if (!taken.has(`${base}_${n}${ext}`.toLowerCase())) return `${base}_${n}${ext}`;
+}
+
+// The folder new files go in: the selected row's folder, or the root
+const selectedFolder = () => document.querySelector("#fileTree .row.selected")?.dataset.dest ?? "";
+
+const makeMenu = document.createElement("div");
+makeMenu.className = "make-menu";
+makeMenu.hidden = true;
+document.body.appendChild(makeMenu);
+
+// A small menu at (x, y). items: "-" (a line) or { label, icon, hint, title, disabled, action }
+function showMenu(x, y, titleText, items) {
+  makeMenu.replaceChildren();
+  const title = document.createElement("div");
+  title.className = "make-menu-title";
+  title.textContent = titleText;
+  makeMenu.appendChild(title);
+  for (const it of items) {
+    if (it === "-") { makeMenu.appendChild(Object.assign(document.createElement("div"), { className: "make-menu-sep" })); continue; }
+    const item = document.createElement("div");
+    item.className = `make-menu-item${it.disabled ? " disabled" : ""}`;
+    const icon = Object.assign(document.createElement("span"), { className: "mm-icon", textContent: it.icon || "" });
+    const label = Object.assign(document.createElement("span"), { className: "mm-label", textContent: it.label });
+    const hint = Object.assign(document.createElement("span"), { className: "mm-ext", textContent: it.hint || "" });
+    item.append(icon, label, hint);
+    if (it.title) item.title = it.title;
+    if (!it.disabled) item.addEventListener("click", () => { closeMakeMenu(); it.action(); });
+    makeMenu.appendChild(item);
+  }
+  makeMenu.hidden = false;
+  makeMenu.style.left = "0px";
+  makeMenu.style.top = "0px";
+  // Keep it on screen
+  const r = makeMenu.getBoundingClientRect();
+  makeMenu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - r.width - 4))}px`;
+  makeMenu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - r.height - 4))}px`;
+}
+function openMakeMenu(x, y, dest) {
+  showMenu(x, y, `Make in ${dest || currentProject?.name || "project"}/`, FILE_TEMPLATES.map((t) => t === "-" ? "-" : {
+    icon: t.icon || fileIcon(t.name),
+    label: t.label,
+    hint: t.folder ? "" : t.ext || (t.id === "other" ? "" : t.name),
+    title: t.hint ? `${t.label}: ${t.hint}` : `New ${t.name}`,
+    action: () => startMakeFile(dest, t),
+  }));
+}
+function closeMakeMenu() { makeMenu.hidden = true; }
+document.addEventListener("mousedown", (e) => {
+  if (!makeMenu.hidden && !makeMenu.contains(e.target) && e.target !== $("makeFileBtn")) closeMakeMenu();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !makeMenu.hidden) closeMakeMenu(); });
+window.addEventListener("blur", closeMakeMenu);
+
+$("makeFileBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!makeMenu.hidden) return closeMakeMenu();
+  const r = e.currentTarget.getBoundingClientRect();
+  openMakeMenu(r.left, r.bottom + 2, selectedFolder());
+});
+// ---------- Explorer right-click menu: open, new, cut/copy/paste, duplicate, rename, delete, paths ----------
+let treeClipboard = null; // { rel, mode: "copy" | "move" } from Copy / Cut
+const isFolderRow = (row) => !!row.querySelector(".chevron")?.textContent;
+const underPath = (p, rel) => p === rel || p.startsWith(rel + "/");
+const fullProjectPath = (rel) => `${currentProject?.path || ""}${rel ? "\\" + rel.replace(/\//g, "\\") : ""}`;
+const treeRowFor = (rel) => [...document.querySelectorAll("#fileTree .row")].find((r) => r.dataset.path === rel);
+
+$("projectSection").addEventListener("contextmenu", (e) => {
+  if (!currentProject || e.target.closest(".make-input")) return;
+  e.preventDefault();
+  const row = e.target.closest("#fileTree .row");
+  if (row && row.dataset.path) { selectRow(row); openItemMenu(e.clientX, e.clientY, row); return; }
+  // Empty space or the project name: the project folder
+  showMenu(e.clientX, e.clientY, `${currentProject.name}/`, [
+    { icon: "+", label: "New file or folder…", action: () => openMakeMenu(e.clientX, e.clientY, "") },
+    { icon: "⎘", label: "Paste", hint: "Ctrl+V", disabled: !treeClipboard, title: pasteTitle(""), action: () => pasteInto("") },
+    "-",
+    { icon: "↗", label: "Reveal in File Explorer", action: () => api.revealProjectItem("") },
+    { icon: "⟳", label: "Refresh", action: () => refreshTree() },
+    { icon: "⧉", label: "Copy path", action: () => copyPath("") },
+  ]);
+});
+
+function pasteTitle(dest) {
+  return treeClipboard ? `${treeClipboard.mode === "move" ? "Move" : "Copy"} ${treeClipboard.rel} into ${dest || currentProject?.name || "the project"}/` : "Cut or copy something first";
+}
+
+function openItemMenu(x, y, row) {
+  const rel = row.dataset.path;
+  const folder = isFolderRow(row);
+  const name = rel.split("/").pop();
+  const dest = row.dataset.dest; // a folder: itself; a file: its folder
+  showMenu(x, y, rel + (folder ? "/" : ""), [
+    !folder && { icon: "▤", label: "Open", action: () => { selectRow(row); openFile({ source: "project", path: rel, name }); } },
+    !folder && { icon: "↗", label: "Open outside", title: "Open in the program Windows uses for it",
+      action: async () => { const r = await api.openProjectFileOutside(rel); if (!r?.ok) flashStatus(`Couldn't open ${name}: ${r?.error}`, true); } },
+    { icon: "📂", label: "Reveal in File Explorer", action: () => api.revealProjectItem(rel) },
+    "-",
+    { icon: "+", label: folder ? "New file or folder in here…" : "New file or folder…", action: () => openMakeMenu(x, y, dest) },
+    "-",
+    { icon: "✂", label: "Cut", hint: "Ctrl+X", title: "Then Paste in another folder to move it", action: () => setTreeClipboard(rel, "move") },
+    { icon: "⧉", label: "Copy", hint: "Ctrl+C", action: () => setTreeClipboard(rel, "copy") },
+    { icon: "⎘", label: "Paste", hint: "Ctrl+V", disabled: !treeClipboard, title: pasteTitle(dest), action: () => pasteInto(dest) },
+    { icon: "❐", label: "Duplicate", hint: "Ctrl+D", action: () => duplicateItem(rel) },
+    "-",
+    { icon: "✎", label: "Rename…", hint: "F2", action: () => startRename(row) },
+    { icon: "🗑", label: "Delete", hint: "Delete", title: "Move it to the Recycle Bin", action: () => deleteItem(rel, folder) },
+    "-",
+    { icon: "", label: "Copy path", hint: "Shift+Alt+C", action: () => copyPath(rel) },
+    { icon: "", label: "Copy relative path", action: () => copyPath(rel, true) },
+  ].filter(Boolean));
+}
+
+async function copyPath(rel, relative = false) {
+  const text = relative ? rel : fullProjectPath(rel);
+  await api.copyText(text);
+  flashStatus(`Copied ${text}`);
+}
+
+function setTreeClipboard(rel, mode) {
+  treeClipboard = { rel, mode };
+  markCutRow();
+  flashStatus(mode === "move" ? `Cut ${rel}: right-click a folder and Paste to move it there.` : `Copied ${rel}: right-click a folder and Paste.`);
+}
+function markCutRow() {
+  document.querySelectorAll("#fileTree .row.cut").forEach((r) => r.classList.remove("cut"));
+  if (treeClipboard?.mode === "move") treeRowFor(treeClipboard.rel)?.classList.add("cut");
+}
+
+async function refreshTree(select) {
+  const project = await api.refreshProject();
+  if (project) redrawTree(project);
+  markCutRow();
+  if (select) {
+    const row = treeRowFor(select);
+    if (row) { selectRow(row); row.scrollIntoView({ block: "nearest" }); }
+  }
+}
+
+// After a rename or move: open tabs, open folders and the Bins list follow the new path. newRel null: deleted.
+function afterPathChange(oldRel, newRel) {
+  for (const [key, entry] of [...fileTabs]) {
+    const p = entry.src?.source === "project" ? entry.src.path.replace(/\\/g, "/") : null;
+    if (!p || !underPath(p, oldRel)) continue;
+    const tab = findTab(key);
+    if (newRel === null || fileKind(newRel + p.slice(oldRel.length)) !== entry.kind) {
+      // Deleted, or the extension changed what kind of file it is: close the tab (and reopen it, if renamed)
+      const wasShown = shownFile === entry;
+      if (newRel === null) { entry.saved = entry.content; entry.cellsPending = false; }
+      if (!isFileDirty(entry)) {
+        closeTab(tab);
+        if (newRel !== null && wasShown) { const np = newRel + p.slice(oldRel.length); openFile({ source: "project", path: np, name: np.split("/").pop() }); }
+        continue;
+      }
+    }
+    const np = newRel + p.slice(oldRel.length);
+    entry.src = { ...entry.src, path: np, name: np.split("/").pop() };
+    entry.title = np;
+    entry.key = `file:project:${np}`;
+    if (entry.viewUrl) { entry.viewUrl = viewUrl(entry.src); entry.stamp = Date.now(); }
+    if (entry.note && entry.note.includes(fullProjectPath(oldRel))) entry.note = fullProjectPath(np);
+    fileTabs.delete(key);
+    fileTabs.set(entry.key, entry);
+    if (tab) {
+      tab.dataset.key = entry.key;
+      tab.title = np;
+      tab.querySelector(".tab-label").textContent = entry.src.name;
+    }
+    if (shownFile === entry) showFileView(entry);
+  }
+  for (const f of [...openFolders]) {
+    if (!underPath(f, oldRel)) continue;
+    openFolders.delete(f);
+    if (newRel !== null) openFolders.add(newRel + f.slice(oldRel.length));
+  }
+  if (treeClipboard && underPath(treeClipboard.rel, oldRel)) {
+    treeClipboard = newRel === null ? null : { ...treeClipboard, rel: newRel + treeClipboard.rel.slice(oldRel.length) };
+  }
+  if (underPath(oldRel, "bin") || oldRel === "bin" || (newRel && underPath(newRel, "bin"))) loadBins();
+}
+
+async function pasteInto(dest) {
+  if (!treeClipboard) return;
+  const { rel, mode } = treeClipboard;
+  const res = await api.pasteProjectItem(rel, dest, mode);
+  if (!res?.ok) { flashStatus(`Couldn't ${mode === "move" ? "move" : "copy"} ${rel}: ${res?.error}`, true); return; }
+  if (mode === "move") {
+    treeClipboard = null;
+    if (!res.unchanged) afterPathChange(rel, res.path);
+  }
+  for (let d = dest; d; d = parentDir(d)) openFolders.add(d);
+  await refreshTree(res.path);
+  flashStatus(res.unchanged ? `${rel} is already in that folder.` : `${mode === "move" ? "Moved" : "Copied"} ${rel} to ${res.path}`);
+}
+
+async function duplicateItem(rel) {
+  const res = await api.pasteProjectItem(rel, parentDir(rel), "copy");
+  if (!res?.ok) { flashStatus(`Couldn't duplicate ${rel}: ${res?.error}`, true); return; }
+  await refreshTree(res.path);
+  flashStatus(`Made ${res.path}`);
+}
+
+async function deleteItem(rel, folder) {
+  const unsaved = [...fileTabs.values()].some((e) => e.src?.source === "project" && underPath(e.src.path.replace(/\\/g, "/"), rel) && isFileDirty(e));
+  const what = folder ? `the folder ${rel}/ and everything in it` : rel;
+  if (!window.confirm(`Move ${what} to the Recycle Bin?${unsaved ? "\n\nIt has unsaved changes open in a tab: those will be lost." : ""}`)) return;
+  const res = await api.trashProjectItem(rel);
+  if (!res?.ok) { flashStatus(`Couldn't delete ${rel}: ${res?.error}`, true); return; }
+  afterPathChange(rel, null);
+  await refreshTree();
+  flashStatus(`Moved ${rel} to the Recycle Bin.`);
+}
+
+// Rename in place: the name becomes a text box. Enter renames, Esc cancels.
+function startRename(row) {
+  if (!row?.dataset.path || row.querySelector(".make-input")) return;
+  const rel = row.dataset.path;
+  const nameEl = row.querySelector(".name");
+  const old = nameEl.textContent;
+  const input = document.createElement("input");
+  input.className = "make-input";
+  input.spellcheck = false;
+  input.value = old;
+  nameEl.replaceWith(input);
+  const err = document.createElement("div");
+  err.className = "make-error";
+  err.style.paddingLeft = row.style.paddingLeft;
+  err.hidden = true;
+  row.after(err);
+  const wasDraggable = row.draggable;
+  row.draggable = false;
+  input.focus();
+  const dot = old.lastIndexOf(".");
+  input.setSelectionRange(0, isFolderRow(row) || dot <= 0 ? old.length : dot);
+  let busy = false, done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    input.replaceWith(nameEl);
+    err.remove();
+    row.draggable = wasDraggable;
+  };
+  ["click", "mousedown", "dblclick"].forEach((t) => input.addEventListener(t, (e) => e.stopPropagation()));
+  input.addEventListener("input", () => { err.hidden = true; input.classList.remove("bad"); });
+  input.addEventListener("blur", () => setTimeout(() => { if (!busy) finish(); }, 150));
+  input.addEventListener("keydown", async (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); busy = false; finish(); $("fileTree").focus(); return; }
+    if (e.key !== "Enter" || busy) return;
+    e.preventDefault();
+    const name = input.value.trim();
+    if (name === old) { finish(); return; }
+    busy = true;
+    const res = await api.renameProjectItem(rel, name);
+    if (!res?.ok) {
+      busy = false;
+      err.textContent = res?.error || "Couldn't rename it.";
+      err.hidden = false;
+      input.classList.add("bad");
+      input.focus();
+      return;
+    }
+    done = true;
+    afterPathChange(rel, res.path);
+    await refreshTree(res.path);
+    $("fileTree").focus();
+    flashStatus(`Renamed ${old} to ${res.path.split("/").pop()}`);
+  });
+}
+
+// Keys in the Explorer (click a row first): F2, Delete, Ctrl+X / C / V / D, Shift+Alt+C, Enter
+$("fileTree").tabIndex = -1;
+$("fileTree").addEventListener("keydown", (e) => {
+  if (e.target !== $("fileTree") || !currentProject) return;
+  const row = document.querySelector("#fileTree .row.selected");
+  const rel = row?.dataset.path;
+  const key = e.key.toLowerCase();
+  let handled = true;
+  if (e.key === "F2" && rel) startRename(row);
+  else if (e.key === "Delete" && rel) deleteItem(rel, isFolderRow(row));
+  else if (e.ctrlKey && !e.shiftKey && key === "x" && rel) setTreeClipboard(rel, "move");
+  else if (e.ctrlKey && !e.shiftKey && key === "c" && rel) setTreeClipboard(rel, "copy");
+  else if (e.ctrlKey && !e.shiftKey && key === "v") pasteInto(row ? row.dataset.dest : "");
+  else if (e.ctrlKey && !e.shiftKey && key === "d" && rel) duplicateItem(rel);
+  else if (e.shiftKey && e.altKey && key === "c" && rel) copyPath(rel);
+  else if (e.key === "Enter" && row) row.click();
+  else handled = false;
+  if (handled) { e.preventDefault(); e.stopPropagation(); }
+});
+
+// Type the new name in the tree, at the top of the folder it goes in. Enter makes it, Esc cancels.
+function startMakeFile(dest, t) {
+  document.querySelector("#fileTree .make-new")?.remove();
+  // Open the folder (and those above it) so the name box is visible
+  let ul = $("fileTree"), depth = 0;
+  for (let d = dest; d; d = parentDir(d)) openFolders.add(d);
+  if (dest) {
+    const row = [...document.querySelectorAll("#fileTree .row")].find((r) => r.dataset.dest === dest && r.querySelector(".chevron").textContent);
+    if (!row) return;
+    for (let li = row.parentElement; li && li.id !== "fileTree"; li = li.parentElement.closest("li")) {
+      li.classList.remove("collapsed");
+      const ch = li.querySelector(":scope > .row .chevron");
+      if (ch) ch.textContent = "▾";
+    }
+    ul = row.parentElement.querySelector(":scope > ul");
+    depth = dest.split("/").length;
+  }
+  const li = document.createElement("li");
+  li.className = "make-new";
+  const row = treeRow(depth, { icon: t.icon || fileIcon(t.name), name: "" });
+  const input = document.createElement("input");
+  input.className = "make-input";
+  input.spellcheck = false;
+  input.value = freeName(dest, t.name);
+  row.querySelector(".name").replaceWith(input);
+  const err = document.createElement("div");
+  err.className = "make-error";
+  err.style.paddingLeft = `${28 + depth * 12}px`;
+  err.hidden = true;
+  li.append(row, err);
+  ul.prepend(li);
+  input.focus();
+  // Select the name without its extension, so typing replaces just that
+  const dot = input.value.lastIndexOf(".");
+  input.setSelectionRange(0, t.folder || t.id === "other" || dot <= 0 ? input.value.length : dot);
+  li.scrollIntoView({ block: "nearest" });
+
+  let busy = false;
+  const cancel = () => { if (!busy) li.remove(); };
+  input.addEventListener("keydown", async (e) => {
+    e.stopPropagation(); // the app's shortcuts (Delete, Ctrl+S…) don't apply while typing a name
+    if (e.key === "Escape") { e.preventDefault(); busy = false; li.remove(); return; }
+    if (e.key !== "Enter" || busy) return;
+    e.preventDefault();
+    let name = input.value.trim().replace(/\\/g, "/");
+    // Typed without the extension? Add the template's.
+    if (t.ext && !t.folder && !/\.[^./]+$/.test(name.split("/").pop())) name += t.ext;
+    busy = true;
+    const content = typeof t.content === "function" ? t.content() : (t.content ?? "");
+    const res = await api.makeProjectFile(dest, name, content, !!t.folder);
+    if (!res?.ok) {
+      busy = false;
+      err.textContent = res?.error || "Couldn't make it.";
+      err.hidden = false;
+      input.classList.add("bad");
+      input.focus();
+      return;
+    }
+    for (let d = parentDir(res.path); d; d = parentDir(d)) openFolders.add(d);
+    if (t.folder) openFolders.add(res.path);
+    const project = await api.refreshProject();
+    if (project) redrawTree(project);
+    const made = [...document.querySelectorAll("#fileTree .row")].find((r) => r.dataset.path === res.path);
+    if (made) { selectRow(made); made.scrollIntoView({ block: "nearest" }); }
+    flashStatus(`Made ${res.path}${t.folder ? "/" : ""}`);
+    if (!t.folder) openFile({ source: "project", path: res.path, name: res.path.split("/").pop() });
+  });
+  input.addEventListener("input", () => { err.hidden = true; input.classList.remove("bad"); });
+  input.addEventListener("blur", () => setTimeout(cancel, 150));
 }
 
 // Show a project folder in the explorer, or the empty state when project is null.
@@ -228,6 +688,7 @@ function showProject(project) {
   header.textContent = `▾ ${project.name.toUpperCase()}`;
   header.title = `${project.path}\n${ADD_FILES_HINT} to the project folder`;
   openFolders.clear();
+  latestTree = project.tree || [];
   renderTree(project.tree, treeEl);
 }
 
@@ -265,6 +726,7 @@ function makeTab(key, label, tooltip) {
 function activateTab(tab) {
   tab = tab || pipelineTab;
   [...tabsEl.children].forEach((t) => t.classList.toggle("active", t === tab));
+  tab.scrollIntoView({ block: "nearest", inline: "nearest" });
   const key = tab.dataset.key;
   if (key.startsWith("block:")) {
     const block = blocks.find((b) => `block:${b.id}` === key);
@@ -300,6 +762,12 @@ tabsEl.addEventListener("click", (e) => {
   if (e.target.classList.contains("close")) closeTab(tab);
   else activateTab(tab);
 });
+// With the scrollbar hidden, the mouse wheel scrolls the tabs sideways
+tabsEl.addEventListener("wheel", (e) => {
+  if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
+  e.preventDefault();
+  tabsEl.scrollLeft += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+}, { passive: false });
 // Middle-click closes a tab, like most editors
 tabsEl.addEventListener("auxclick", (e) => { if (e.button === 1) closeTab(e.target.closest(".tab")); });
 
@@ -309,6 +777,9 @@ function setView(view) {
   $("scriptEditor").hidden = view !== "block";
   $("fileViewer").hidden = view !== "file";
   $("binEditor").hidden = view !== "bin";
+  // The right panel (selection, blocks) is only for the grid: files and block scripts get the full width
+  $("toolpanel").hidden = view !== "pipeline";
+  document.querySelector('.splitter[data-target="toolpanel"]').hidden = view !== "pipeline";
   if (view !== "bin") [...$("binList").children].forEach((li) => li.classList.remove("active"));
 }
 

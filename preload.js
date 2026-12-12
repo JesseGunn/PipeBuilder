@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld("pipebuilder", {
   getLastProject: () => ipcRenderer.invoke("project:getLast"),
   readProjectFile: (relPath) => ipcRenderer.invoke("project:readFile", relPath),
   openProjectFileOutside: (relPath) => ipcRenderer.invoke("project:openOutside", relPath),
+  makeProjectFile: (destRel, name, content, isFolder) => ipcRenderer.invoke("project:makeFile", destRel, name, content, isFolder),
+  renameProjectItem: (rel, newName) => ipcRenderer.invoke("project:rename", rel, newName),
+  trashProjectItem: (rel) => ipcRenderer.invoke("project:trash", rel),
+  pasteProjectItem: (srcRel, destRel, mode) => ipcRenderer.invoke("project:paste", srcRel, destRel, mode),
+  revealProjectItem: (rel) => ipcRenderer.invoke("project:reveal", rel),
+  copyText: (text) => ipcRenderer.invoke("app:copyText", text),
   writeProjectFile: (relPath, content) => ipcRenderer.invoke("project:writeFile", relPath, content),
   refreshProject: () => ipcRenderer.invoke("project:refresh"),
   // Copy files into a project folder (destRel: relative to the project root, "" for the root)

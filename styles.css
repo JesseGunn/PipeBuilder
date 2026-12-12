@@ -165,6 +165,7 @@ body { display: flex; flex-direction: column; }
 }
 .sidebar { width: 240px; }
 .toolpanel { width: 250px; }
+.toolpanel[hidden], .splitter[hidden] { display: none; }
 
 .panel-header {
   padding: 10px 12px 6px;
@@ -173,6 +174,41 @@ body { display: flex; flex-direction: column; }
   color: var(--text-dim);
 }
 .section-header { padding: 4px 8px; font-weight: 600; font-size: 11px; }
+
+/* Explorer: project name with the Make file button */
+.project-head { display: flex; align-items: center; gap: 6px; padding-right: 6px; }
+.project-head .section-header { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.make-file-btn {
+  flex: none; background: transparent; color: var(--text-dim); border: 1px solid transparent; border-radius: 3px;
+  font: inherit; font-size: 11px; padding: 1px 6px; cursor: pointer; white-space: nowrap;
+}
+.make-file-btn:hover { color: var(--text); background: var(--bg-hover); border-color: #454545; }
+.make-menu {
+  position: fixed; z-index: 60; min-width: 230px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 4px 0;
+  background: #252526; border: 1px solid #454545; border-radius: 5px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5); font-size: 13px;
+}
+.make-menu[hidden] { display: none; }
+.make-menu-title { padding: 3px 12px 5px; color: var(--text-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.make-menu-sep { height: 1px; background: #3c3c3c; margin: 4px 0; }
+.make-menu-item { display: flex; align-items: center; gap: 8px; padding: 4px 12px; cursor: default; }
+.make-menu-item:hover { background: var(--accent); color: #fff; }
+.mm-icon { width: 18px; text-align: center; flex: none; }
+.mm-label { flex: 1; }
+.mm-ext { color: var(--text-dim); font-size: 11px; font-family: Consolas, "Cascadia Code", monospace; }
+.make-menu-item:hover .mm-ext { color: #fff; }
+.make-menu-item.disabled { color: #6b6b6b; }
+.make-menu-item.disabled:hover { background: transparent; color: #6b6b6b; }
+.make-menu-item.disabled .mm-ext { color: #555; }
+#fileTree:focus { outline: none; }
+#fileTree:focus .row.selected { outline: 1px solid var(--accent); outline-offset: -1px; }
+.tree .row.cut { opacity: 0.5; }
+.make-input {
+  flex: 1; min-width: 0; margin-right: 6px; height: 18px; padding: 0 4px; font: inherit; color: var(--text);
+  background: #1e1e1e; border: 1px solid var(--accent); border-radius: 2px; outline: none;
+}
+.make-input.bad { border-color: #f48771; }
+.make-error { color: #f48771; font-size: 11px; padding: 2px 8px 4px; white-space: normal; }
+.make-error[hidden] { display: none; }
 
 .splitter {
   width: 4px;
@@ -429,7 +465,8 @@ body { display: flex; flex-direction: column; }
 
 /* Editor / tabs */
 .editor { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.tabs { height: 35px; flex: none; display: flex; background: var(--bg-sidebar); overflow-x: auto; }
+.tabs { height: 35px; flex: none; display: flex; background: var(--bg-sidebar); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; } /* still scrolls: mouse wheel, and the active tab is kept in view */
 .tab {
   display: flex; align-items: center; gap: 10px;
   padding: 0 12px;
