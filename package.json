@@ -12,7 +12,8 @@
     "start": "electron .",
     "start:demo": "electron . --demo",
     "dist": "electron-builder --win",
-    "dist:demo": "node build-demo.js"
+    "dist:demo": "node build-demo.js",
+    "llm-guide": "node tools/build-llm-guide.js"
   },
   "build": {
     "appId": "com.pipebuilder.app",
@@ -25,6 +26,7 @@
       "main.js",
       "preload.js",
       "runner.js",
+      "blockformat.js",
       "remote.js",
       "terminal.js",
       "index.html",
@@ -34,6 +36,9 @@
       "vendor/**/*",
       "channels/**/*",
       "pipelines/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/@lydell/node-pty*/**"
     ],
     "win": {
       "target": [

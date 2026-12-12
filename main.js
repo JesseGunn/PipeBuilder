@@ -3,7 +3,14 @@
 // Proprietary and confidential. Copying, modifying or distributing this file, in whole or in part,
 // without the written permission of the copyright holder is prohibited. See LICENSE.txt.
 
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require("electron");
+const { pathToFileURL } = require("url");
+
+// pbview://project/<path>, pbview://channels/<path> and pbview://pipelines/<id>/<path> serve files to the
+// image and HTML viewers. It must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: "pbview", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
 const path = require("path");
 const fs = require("fs/promises");
 
@@ -106,9 +113,27 @@ function createWindow() {
     if (url !== win.webContents.getURL()) { event.preventDefault(); openWeb(url); }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: "deny" }; });
+  // Web links clicked inside an HTML file shown in the viewer open in the browser too, not in the viewer
+  win.webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && /^(https?:|mailto:)/i.test(event.url)) { event.preventDefault(); openWeb(event.url); }
+  });
 
-  // The page blocks closing when the grid has unsaved changes; ask what to do.
+  // The page blocks closing when the grid has unsaved changes or a run is going in a terminal; ask what to do.
   win.webContents.on("will-prevent-unload", (event) => {
+    if (runner.terminalRunActive()) {
+      const choice = dialog.showMessageBoxSync(win, {
+        type: "warning",
+        buttons: ["Close and stop the run", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        title: "A pipeline is running",
+        message: "A pipeline is running in the Terminal.",
+        detail: "Closing PipeBuilder closes its terminals, which ends their ssh sessions and stops the run on the host. " +
+          "For long runs, start tmux on the host first (tmux new -s nf) so they keep going after you disconnect.",
+      });
+      if (choice === 0) event.preventDefault(); // allow the close
+      return;
+    }
     const choice = dialog.showMessageBoxSync(win, {
       type: "warning",
       buttons: ["Close without saving", "Cancel"],
@@ -214,10 +239,15 @@ ipcMain.handle("project:getLast", async () => {
 let currentProject = null;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 
+// Notebooks hold their plots inside the file, so they're allowed to be much bigger
+const NOTEBOOK_MAX_BYTES = 50 * 1024 * 1024;
+const textLimit = (full) => (/\.ipynb$/i.test(full) ? NOTEBOOK_MAX_BYTES : MAX_PREVIEW_BYTES);
+const limitText = (full) => `${Math.round(textLimit(full) / 1024 / 1024)} MB`;
+
 async function readTextFile(full) {
   const stat = await fs.stat(full);
   if (!stat.isFile()) throw new Error("Not a file.");
-  if (stat.size > MAX_PREVIEW_BYTES) throw new Error("File is too large to preview (over 2 MB).");
+  if (stat.size > textLimit(full)) throw new Error(`File is too large to show as text (over ${limitText(full)}).`);
   const buf = await fs.readFile(full);
   if (buf.includes(0)) throw new Error("This is a binary file and can't be shown as text.");
   return buf.toString("utf8");
@@ -234,6 +264,67 @@ ipcMain.handle("project:readFile", async (_event, relPath) => {
     return { ok: false, error: err.message };
   }
 });
+
+// Save a text file opened from the Explorer. Only existing files inside the open project can be written.
+ipcMain.handle("project:writeFile", async (_event, relPath, content) => {
+  try {
+    if (!currentProject) throw new Error("No project is open.");
+    const root = path.resolve(currentProject);
+    const full = path.resolve(root, String(relPath));
+    if (!full.startsWith(root + path.sep)) throw new Error("That file is outside the project.");
+    const stat = await fs.stat(full).catch(() => null);
+    if (!stat || !stat.isFile()) throw new Error("The file no longer exists.");
+    const text = String(content ?? "");
+    if (Buffer.byteLength(text) > textLimit(full)) throw new Error(`The file is too large to save from here (over ${limitText(full)}).`);
+    await fs.writeFile(full, text);
+    return { ok: true, path: full };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Open a project file in the program Windows uses for it (e.g. an HTML report in the browser)
+ipcMain.handle("project:openOutside", async (_event, relPath) => {
+  try {
+    if (!currentProject) throw new Error("No project is open.");
+    const root = path.resolve(currentProject);
+    const full = path.resolve(root, String(relPath));
+    if (!full.startsWith(root + path.sep)) throw new Error("That file is outside the project.");
+    const error = await shell.openPath(full);
+    return error ? { ok: false, error } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Files served to the image and HTML viewers (pbview://). Only the open project and the bundled
+// libraries can be reached; anything else is a 404.
+const VIEW_TYPES = {
+  ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".svg": "image/svg+xml",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+  ".bmp": "image/bmp", ".ico": "image/x-icon", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
+  ".txt": "text/plain; charset=utf-8", ".pdf": "application/pdf",
+};
+async function viewFilePath(url) {
+  const u = new URL(url);
+  const parts = u.pathname.split("/").filter(Boolean).map((p) => decodeURIComponent(p));
+  let root;
+  if (u.hostname === "project") root = currentProject;
+  else if (u.hostname === "channels") root = path.join(__dirname, "channels");
+  else if (u.hostname === "pipelines") root = parts.length ? await pipelineDir(path.basename(parts.shift())) : null;
+  if (!root || !parts.length) return null;
+  root = path.resolve(root);
+  const full = path.resolve(root, ...parts);
+  return full.startsWith(root + path.sep) ? full : null;
+}
+async function serveViewFile(request) {
+  const full = await viewFilePath(request.url).catch(() => null);
+  const stat = full && await fs.stat(full).catch(() => null);
+  if (!stat?.isFile()) return new Response("Not found", { status: 404 });
+  const res = await net.fetch(pathToFileURL(full).toString());
+  const type = VIEW_TYPES[path.extname(full).toLowerCase()] || res.headers.get("content-type") || "application/octet-stream";
+  return new Response(res.body, { status: res.status, headers: { "content-type": type, "cache-control": "no-store" } });
+}
 
 // Bundled library files: channels/<category>/<module>/<file> or pipelines/<pipeline>/<file>.
 // Every path part is reduced to a plain name, so nothing outside those folders can be read.
@@ -255,53 +346,8 @@ ipcMain.handle("library:readFile", async (_event, library, parts) => {
 
 // Channels ship with the app: channels/<category>/<module>/, each module holding
 // description.md and main.nf. Categories group modules by what they're used for.
-//
-// description.md must have this shape (the three ## sections are required):
-//
-//   # Tool Name                        <- block label
-//   Free text summary...
-//   ## Input
-//   - `name` (type): what it is         <- one line per input port; "type" is used to match blocks.
-//                                          Alternatives are written (fastq | fastq_long).
-//                                          A source block (e.g. a samplesheet) lists "- None".
-//   ## Output
-//   - `name` (type): what it is         <- one line per output port; at least one
-//   ## Parameters
-//   - `--flag` (kind, default: x): what it does
-const REQUIRED_SECTIONS = ["Input", "Output", "Parameters"];
-const ITEM_RE = /^\s*[-*]\s+`([^`]+)`\s*\(([^)]*)\)\s*:?\s*(.*)$/;
-
-function parseDescription(md) {
-  const heading = md.match(/^#\s+(.+)$/m);
-  const sections = {};
-  let current = null;
-  const summary = [];
-  for (const line of md.split(/\r?\n/)) {
-    const h2 = line.match(/^##\s+(.+?)\s*$/);
-    if (h2) { current = h2[1].toLowerCase(); sections[current] = []; continue; }
-    if (current) sections[current].push(line);
-    else if (!/^#\s/.test(line) && line.trim()) summary.push(line.trim());
-  }
-  const items = (lines = []) => lines.map((l) => l.match(ITEM_RE)).filter(Boolean)
-    .map(([, name, meta, text]) => {
-      const types = meta.split(",")[0].split("|").map((t) => t.trim().toLowerCase()).filter(Boolean);
-      return { name, meta: meta.trim(), types, type: types.join(" | "), text: text.trim() };
-    });
-
-  const errors = [];
-  for (const s of REQUIRED_SECTIONS) {
-    if (!sections[s.toLowerCase()]) errors.push(`Missing "## ${s}" section`);
-  }
-  const inputs = items(sections.input);
-  const outputs = items(sections.output);
-  const parameters = items(sections.parameters);
-  const saysNone = (lines = []) => lines.some((l) => /^\s*[-*]\s*none\b/i.test(l));
-  if (sections.input && !inputs.length && !saysNone(sections.input)) {
-    errors.push('"## Input" needs one line per input like: - `reads` (fastq): ...  (or "- None" for a source block)');
-  }
-  if (sections.output && !outputs.length) errors.push('"## Output" needs at least one item like: - `bam` (bam): ...');
-  return { label: heading ? heading[1].trim() : null, summary: summary.join(" "), inputs, outputs, parameters, errors };
-}
+// The description.md format is in blockformat.js.
+const { parseDescription } = require("./blockformat");
 
 const subdirs = async (dir) => (await fs.readdir(dir, { withFileTypes: true }).catch(() => []))
   .filter((e) => e.isDirectory()).map((e) => e.name).sort((a, b) => a.localeCompare(b));
@@ -657,10 +703,10 @@ async function readTree(dir, depth = 0, rel = "") {
 // ---------- App lifecycle ----------
 
 // Docker connection and stub runs (see runner.js)
-require("./runner").register(ipcMain, { shell, dialog, BrowserWindow }, () => currentProject);
-
 // The Terminal panel (see terminal.js): a PowerShell that starts in the open project's folder
 const terminals = require("./terminal").register(ipcMain, () => currentProject);
+// Remote runs are typed into a terminal the user has logged in to, so runner.js gets access to them
+const runner = require("./runner").register(ipcMain, { shell, dialog, BrowserWindow, terminalSession: terminals.session }, () => currentProject);
 
 // ---------- Adding files to the project ----------
 // Copy files or folders (dropped from File Explorer, or picked with Add files…) into a folder of the open
@@ -818,6 +864,7 @@ async function readPipelineFile(file) {
 }
 
 app.whenReady().then(() => {
+  protocol.handle("pbview", serveViewFile);
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

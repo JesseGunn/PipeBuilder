@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld("pipebuilder", {
   openProject: () => ipcRenderer.invoke("project:open"),
   getLastProject: () => ipcRenderer.invoke("project:getLast"),
   readProjectFile: (relPath) => ipcRenderer.invoke("project:readFile", relPath),
+  openProjectFileOutside: (relPath) => ipcRenderer.invoke("project:openOutside", relPath),
+  writeProjectFile: (relPath, content) => ipcRenderer.invoke("project:writeFile", relPath, content),
   refreshProject: () => ipcRenderer.invoke("project:refresh"),
   // Copy files into a project folder (destRel: relative to the project root, "" for the root)
   pathForFile: (file) => webUtils.getPathForFile(file), // a File dropped from File Explorer -> its full path
@@ -64,12 +66,16 @@ contextBridge.exposeInMainWorld("pipebuilder", {
   dockerStatus: () => ipcRenderer.invoke("docker:status"),
   startDocker: () => ipcRenderer.invoke("docker:start"),
   runStub: (graph) => ipcRenderer.invoke("run:stub", graph),
-  stopRun: () => ipcRenderer.invoke("run:stop"),
-  // Runs on an SSH host. mode: "stub" or "run". Settings are saved per project.
-  runRemote: (graph, mode) => ipcRenderer.invoke("run:remote", graph, mode),
+  // File block paths edited by hand in nextflow.config: [{ blockId, name, path }]
+  configFileEdits: (graph) => ipcRenderer.invoke("project:configFileEdits", graph),
+  // Download results/ and logs from the host: find the run folder through a logged-in terminal, then download
+  remoteDownloadInfo: (termIds) => ipcRenderer.invoke("remote:downloadInfo", termIds),
+  remoteDownload: (termId, where) => ipcRenderer.invoke("remote:download", termId, where),
+  stopRun: (opts) => ipcRenderer.invoke("run:stop", opts),
+  // Runs on a remote host through the Terminal panel (termId: its session). mode: "stub" or "run".
+  runInTerminal: (graph, mode, termId) => ipcRenderer.invoke("run:terminal", graph, mode, termId),
   getRemoteSettings: () => ipcRenderer.invoke("remote:getSettings"),
   saveRemoteSettings: (s) => ipcRenderer.invoke("remote:saveSettings", s),
-  testRemote: (s) => ipcRenderer.invoke("remote:test", s),
   openRunFolder: () => ipcRenderer.invoke("run:openFolder"),
   onRunEvent: (callback) => {
     const listener = (_event, data) => callback(data);

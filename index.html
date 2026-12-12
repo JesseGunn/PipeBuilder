@@ -106,10 +106,11 @@
           <button id="savePipeline" title="Save the pipeline on the grid (Ctrl+S)">💾 Save</button>
           <select id="runTarget" title="Where to run the pipeline">
             <option value="local">Stub run · this computer (Docker)</option>
-            <option value="remote-stub">Stub run · SSH host</option>
-            <option value="remote-run">Run · SSH host</option>
+            <option value="remote-stub">Stub run · in Terminal (remote host)</option>
+            <option value="remote-run">Run · in Terminal (remote host)</option>
+            <option value="remote-job">Run · submit as job (remote host, qsub)</option>
           </select>
-          <button id="remoteSettingsBtn" title="Remote (SSH) settings: host, folder, scheduler">⚙</button>
+          <button id="remoteSettingsBtn" title="Remote run settings: folder on the host and Nextflow profile">⚙</button>
           <button id="runStub" title="Run the pipeline on the grid as a Nextflow stub run in Docker">▶ Stub run</button>
         </div>
         <div class="zoom-controls" id="zoomControls">
@@ -124,7 +125,7 @@
         </div>
       </div>
 
-      <!-- Read-only view of a file from the sidebar -->
+      <!-- A file from the sidebar: project files can be edited and saved; library files are read-only -->
       <div class="script-editor" id="fileViewer" hidden>
         <div class="script-header">
           <div>
@@ -132,10 +133,13 @@
             <div class="script-note" id="fileNote"></div>
           </div>
           <div class="view-toggle" id="fileModeToggle" hidden>
-            <button data-mode="preview" title="Show the Markdown formatted (Ctrl+Shift+V)">Preview</button>
-            <button data-mode="source" title="Show the Markdown source (Ctrl+Shift+V)">Source</button>
+            <button data-mode="preview" title="Show the file as it looks (Ctrl+Shift+V)">Preview</button>
+            <button data-mode="source" title="Show the file's text (Ctrl+Shift+V)">Source</button>
           </div>
-          <span class="script-badge">Read-only</span>
+          <button id="fileReload" title="Load the file again from disk" hidden>⟳ Reload</button>
+          <button id="fileOutside" title="Open the file in the program Windows uses for it" hidden>Open outside</button>
+          <span class="script-badge" id="fileBadge">Read-only</span>
+          <button id="fileSave" title="Save the file (Ctrl+S)" hidden>Save</button>
         </div>
         <div class="script-main">
           <div class="script-body" id="fileSource">
@@ -145,6 +149,18 @@
           <div class="md-view" id="fileMd" hidden>
             <aside class="md-toc" id="fileToc"></aside>
             <article class="md-body" id="fileMdBody"></article>
+          </div>
+          <!-- HTML reports run in a sandbox: they can't reach the app or its files outside pbview:// -->
+          <div class="file-web" id="fileWeb" hidden>
+            <iframe id="fileFrame" title="HTML preview" referrerpolicy="no-referrer"
+              sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-downloads"></iframe>
+          </div>
+          <!-- Jupyter notebooks and R Markdown, edited cell by cell -->
+          <div class="nb-view" id="fileCells" hidden>
+            <div class="nb-cells" id="fileCellsBody"></div>
+          </div>
+          <div class="file-image fit" id="fileImage" hidden>
+            <img id="fileImg" alt="" />
           </div>
         </div>
       </div>
@@ -198,8 +214,10 @@
           <button id="runViewMain" class="output-only" hidden>View main.nf</button>
           <button id="runOpenFolder" class="output-only" hidden>Open project folder</button>
           <button id="runStop" class="output-only" hidden>■ Stop</button>
-          <button id="termNew" class="terminal-only" title="Close this terminal and start a new one">＋ New terminal</button>
-          <button id="termKill" class="terminal-only" title="Close the terminal">🗑</button>
+          <button id="runDownload" class="output-only" hidden title="Copy results/ and the run's logs from the host's run folder into this project (results/ is replaced; logs go in logs/). work/ isn't copied.">⬇ Download results</button>
+          <select id="termSelect" class="terminal-only" title="Switch terminal" hidden></select>
+          <button id="termNew" class="terminal-only" title="Open another terminal (the others keep running)">＋ New terminal</button>
+          <button id="termKill" class="terminal-only" title="Close this terminal">🗑</button>
           <button id="outputClose" title="Close panel">×</button>
         </div>
         <div class="output-notice output-only" id="dockerNotice" hidden>
@@ -301,40 +319,43 @@
     </div>
   </div>
 
-  <!-- Remote (SSH) settings, saved in <project>/.pipebuilder/remote.json -->
+  <!-- Remote run settings, saved in <project>/.pipebuilder/remote.json -->
   <div class="modal-backdrop" id="remoteModal" hidden>
     <div class="modal" role="dialog" aria-labelledby="rmTitle">
-      <div class="modal-title" id="rmTitle">Run on an SSH host</div>
+      <div class="modal-title" id="rmTitle">Run on a remote host (through the Terminal)</div>
       <div class="modal-body">
-        <label class="field">Host (from your SSH config, or user@hostname)
-          <input type="text" id="rmHost" list="rmHosts" placeholder="cluster.example.edu" spellcheck="false" />
-          <datalist id="rmHosts"></datalist>
-        </label>
+        <div class="rm-note">
+          1. In the <b>Terminal</b> (Ctrl+`), log in to the host and load Nextflow, e.g.<br />
+          <code>ssh user@cluster.example.edu</code> then <code>module load nextflow</code><br />
+          2. Choose <b>Run · in Terminal</b> and press ▶ Run. PipeBuilder copies the project through that
+          terminal and runs Nextflow there.
+        </div>
         <label class="field">Folder on the host (the project is copied here)
           <input type="text" id="rmDir" spellcheck="false" />
         </label>
-        <label class="field">Setup commands (run before nextflow, one per line)
-          <textarea id="rmSetup" rows="2" spellcheck="false"></textarea>
+        <label class="field">Profile for real runs (-profile)
+          <input type="text" id="rmProfile" placeholder="e.g. singularity,cluster (empty: none)" spellcheck="false" />
         </label>
-        <div class="field-row">
-          <label class="field" style="flex: 0 0 130px">Scheduler
-            <select id="rmScheduler">
-              <option value="sge">SGE (qsub)</option>
-              <option value="slurm">Slurm (sbatch)</option>
-            </select>
+        <div class="rm-note">Files over 50 MB, work/ and results/ aren't copied: keep big data on the host and point File blocks at it.</div>
+        <div class="rm-section">Submit as job (qsub)</div>
+        <div class="rm-note">
+          <b>Run · submit as job</b> runs Nextflow itself as a batch job, so it keeps going after you close the
+          Terminal or PipeBuilder. The job uses the Nextflow you loaded in the Terminal, and the profile above.
+        </div>
+        <div class="rm-row">
+          <label class="field">Project (-P)
+            <input type="text" id="rmJobProject" placeholder="e.g. myproject (empty: none)" spellcheck="false" />
           </label>
-          <label class="field" style="flex: 1">Job options
-            <input type="text" id="rmSubmit" placeholder="-P myproject -l h_rt=12:00:00" spellcheck="false" />
+          <label class="field">Time limit (h_rt)
+            <input type="text" id="rmJobTime" placeholder="24:00:00" spellcheck="false" />
           </label>
         </div>
-        <label class="field">Profile for real runs (-profile, from your nextflow.config)
-          <input type="text" id="rmProfile" placeholder="e.g. cluster (empty: none)" spellcheck="false" />
+        <label class="field">Extra setup lines before nextflow (optional)
+          <textarea id="rmJobSetup" rows="2" spellcheck="false" placeholder="e.g. module load singularity"></textarea>
         </label>
-        <div class="rm-note">Uses your SSH key: check that <code>ssh host</code> logs in without a password. Files over 50 MB, work/ and results/ aren't copied.</div>
         <div class="rm-test" id="rmTestResult"></div>
       </div>
       <div class="modal-actions">
-        <button id="rmTest" style="margin-right: auto">Test connection</button>
         <button id="rmCancel">Cancel</button>
         <button id="rmSave" class="primary">Save</button>
       </div>
