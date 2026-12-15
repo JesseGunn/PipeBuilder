@@ -385,8 +385,10 @@ const subdirs = async (dir) => (await fs.readdir(dir, { withFileTypes: true }).c
 // [{ category, modules: [{ id, name, package, category, path, label, files, script, inputs, outputs, parameters, errors }] }]
 async function readModule(dir) {
   const files = (await fs.readdir(dir)).sort();
-  const description = await fs.readFile(path.join(dir, "description.md"), "utf8").catch(() => null);
-  const script = await fs.readFile(path.join(dir, "main.nf"), "utf8").catch(() => null);
+  // Windows line ends (e.g. from a git checkout with core.autocrlf) would break the bash in scripts on Linux hosts
+  const lf = (s) => (s === null ? null : s.replace(/\r\n?/g, "\n"));
+  const description = lf(await fs.readFile(path.join(dir, "description.md"), "utf8").catch(() => null));
+  const script = lf(await fs.readFile(path.join(dir, "main.nf"), "utf8").catch(() => null));
   const info = parseDescription(description || "");
   if (description === null) info.errors = ["description.md is missing"];
   if (script === null) info.errors.push("main.nf is missing");

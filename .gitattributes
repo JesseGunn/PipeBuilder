@@ -1,0 +1,8 @@
+# Keep Linux line endings in every checkout (also on Windows with core.autocrlf=true):
+# block scripts (main.nf) and bin/ scripts run under bash on Linux hosts, where CRLF breaks them.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.gz binary
