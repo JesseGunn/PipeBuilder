@@ -630,6 +630,47 @@ body { display: flex; flex-direction: column; }
   font-size: 12px;
 }
 .output-header select[hidden] { display: none; }
+/* SSH button with its edit box */
+.ssh-group { position: relative; display: inline-flex; gap: 2px; }
+.output-header .ssh-group #termSshEdit { padding-left: 6px; padding-right: 6px; }
+.ssh-editor {
+  position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 70; width: 340px;
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+  background: #252526; border: 1px solid #454545; border-radius: 5px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  font-size: 12px; color: var(--text);
+}
+.ssh-editor[hidden] { display: none; }
+.ssh-editor #sshCommand {
+  background: #1e1e1e; color: var(--text); border: 1px solid #4a4a4a; border-radius: 3px; padding: 5px 7px;
+  font: 13px Consolas, "Cascadia Code", monospace; outline: none;
+}
+.ssh-editor #sshCommand:focus { border-color: var(--accent); }
+.ssh-editor #sshCommand.bad { border-color: #f48771; }
+.ssh-check { display: flex; align-items: center; gap: 6px; color: var(--text-dim); }
+.ssh-note { color: var(--text-dim); line-height: 1.4; }
+.ssh-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.output-header .ssh-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* Load env: modules list and conda environments */
+.env-editor { width: 400px; max-height: 70vh; overflow-y: auto; }
+.env-head { font-weight: 600; margin-top: 2px; }
+.env-sub { font-weight: normal; color: var(--text-dim); margin-left: 6px; }
+.env-list { display: flex; flex-direction: column; gap: 4px; }
+.env-row { display: flex; align-items: center; gap: 6px; }
+.env-row input[type="text"] {
+  flex: 1; min-width: 0; background: #1e1e1e; color: var(--text); border: 1px solid #4a4a4a; border-radius: 3px;
+  padding: 4px 6px; font: 12.5px Consolas, "Cascadia Code", monospace; outline: none;
+}
+.env-row input[type="text"]:focus { border-color: var(--accent); }
+.env-none { color: var(--text-dim); }
+.env-empty { color: var(--text-dim); font-style: italic; }
+.output-header .env-editor button.env-del { background: transparent; border: none; color: var(--text-dim); padding: 2px 5px; }
+.output-header .env-editor button.env-del:hover:not(:disabled) { color: var(--text); background: #3a3d41; }
+.output-header .env-editor button.env-del:disabled { opacity: 0.3; }
+.output-header .env-editor button.env-add { align-self: flex-start; background: transparent; border: 1px dashed #4a4a4a; color: var(--text-dim); padding: 2px 8px; }
+.output-header .env-editor button.env-add:hover { color: var(--text); border-color: #666; }
+.env-editor code { font: 11.5px Consolas, "Cascadia Code", monospace; background: #2d2d2d; padding: 0 3px; border-radius: 2px; }
+.env-preview { font: 12px Consolas, "Cascadia Code", monospace; color: #9cdcfe; background: #1e1e1e; border: 1px solid #333; border-radius: 3px; padding: 5px 7px; overflow-wrap: anywhere; }
+.env-preview.empty { color: var(--text-dim); font-style: italic; }
 /* One pane per terminal; only the selected one is shown */
 .terminal-pane { height: 100%; }
 .terminal-pane[hidden] { display: none; }
@@ -837,6 +878,27 @@ body { display: flex; flex-direction: column; }
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
 #savePipeline:hover { background: #3a3d41; }
+/* Undo / redo, joined into one pill like the zoom controls */
+.undo-group {
+  display: inline-flex;
+  border: 1px solid #454545;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+}
+.undo-group button {
+  background: rgba(37, 37, 38, 0.92);
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.undo-group button + button { border-left: 1px solid #454545; }
+.undo-group button:hover:not(:disabled) { background: #3a3d41; }
+.undo-group button:disabled { color: #5a5a5a; cursor: default; }
 #savePipeline.unsaved { border-color: #e2c08d; color: #e2c08d; }
 .tab.pinned .dirty { color: #e2c08d; font-size: 11px; }
 .tab.pinned .dirty[hidden] { display: none; }

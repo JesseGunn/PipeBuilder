@@ -13,8 +13,8 @@
 //   (or, for "submit as job", writes a job script and submits it with qsub, so the run keeps going after you
 //   disconnect)
 // Settings are per project, in <project>/.pipebuilder/remote.json: { dir, profile, jobProject, jobTime, jobSetup }.
-const { spawn } = require("child_process");
 const path = require("path");
+const zlib = require("zlib");
 const fs = require("fs/promises");
 
 const BIG_FILE_MB = 50;
@@ -83,27 +83,79 @@ async function projectFiles(project) {
   return { files, skipped };
 }
 
-// .tar.gz of the project (ustar format, which GNU tar on Linux reads without warnings), as base64 lines
+// ---------- tar writer ----------
+// The archive is written here rather than by Windows' tar.exe: that reads its file list in the old ANSI code
+// page, so a name with characters outside it (e.g. "Report： summary.html", accents, …) stops the whole
+// upload. This writes POSIX ustar, with a pax "path" record for names ustar can't hold (long or non-ASCII);
+// GNU tar on the host reads both.
+const TAR_BLOCK = 512;
+function tarOctal(buf, value, offset, length) {
+  buf.write(value.toString(8).padStart(length - 1, "0") + "\0", offset, length, "ascii");
+}
+function tarHeader(name, size, mode, mtime, type, prefix = "") {
+  const h = Buffer.alloc(TAR_BLOCK);
+  h.write(name, 0, 100, "utf8");
+  tarOctal(h, mode, 100, 8);
+  tarOctal(h, 0, 108, 8); // uid
+  tarOctal(h, 0, 116, 8); // gid
+  tarOctal(h, size, 124, 12);
+  tarOctal(h, mtime, 136, 12);
+  h.write(type, 156, 1, "ascii");
+  h.write("ustar\0", 257, 6, "ascii");
+  h.write("00", 263, 2, "ascii");
+  h.write(prefix, 345, 155, "utf8");
+  h.fill(0x20, 148, 156); // the checksum is counted as spaces
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  return h;
+}
+// Where a name fits in ustar's 100-byte name (+ 155-byte prefix) fields, if it's plain ASCII
+function ustarName(name) {
+  if (/[^\x20-\x7e]/.test(name)) return null;
+  if (name.length <= 100) return { name, prefix: "" };
+  for (let i = name.lastIndexOf("/"); i > 0; i = name.lastIndexOf("/", i - 1)) {
+    if (i <= 155 && name.length - i - 1 <= 100) return { name: name.slice(i + 1), prefix: name.slice(0, i) };
+  }
+  return null;
+}
+// "<length> path=<value>\n", where the length counts its own digits too
+function paxRecord(key, value) {
+  const body = ` ${key}=${value}\n`;
+  const n = Buffer.byteLength(body);
+  let len = n + 1;
+  while (len !== n + String(len).length) len = n + String(len).length;
+  return Buffer.from(`${len}${body}`, "utf8");
+}
+const tarPad = (n) => Buffer.alloc((TAR_BLOCK - (n % TAR_BLOCK)) % TAR_BLOCK);
+// Scripts must stay runnable on the host: Nextflow runs bin/ scripts directly
+const tarMode = (rel) => (rel.startsWith("bin/") || /\.sh$/.test(rel) ? 0o755 : 0o644);
+
+async function tarGz(project, files) {
+  const parts = [];
+  for (const rel of files) {
+    const full = path.join(project, ...rel.split("/"));
+    const [data, stat] = await Promise.all([fs.readFile(full), fs.stat(full)]);
+    const mtime = Math.floor(stat.mtimeMs / 1000);
+    const fit = ustarName(rel);
+    if (!fit) {
+      const pax = paxRecord("path", rel);
+      parts.push(tarHeader("PaxHeader/" + rel.replace(/[^\x20-\x7e]/g, "_").slice(-80), pax.length, 0o644, mtime, "x"), pax, tarPad(pax.length));
+    }
+    // Without pax, the plain name; with it, an ASCII stand-in that old tars would use instead
+    const plain = fit || { name: rel.replace(/[^\x20-\x7e]/g, "_").slice(-100), prefix: "" };
+    parts.push(tarHeader(plain.name, data.length, tarMode(rel), mtime, "0", plain.prefix), data, tarPad(data.length));
+  }
+  parts.push(Buffer.alloc(TAR_BLOCK * 2)); // end of archive
+  return new Promise((resolve, reject) => zlib.gzip(Buffer.concat(parts), { level: 9 }, (err, out) => (err ? reject(err) : resolve(out))));
+}
+
+// .tar.gz of the project, as base64 lines
 async function packProject(project) {
   const { files, skipped } = await projectFiles(project);
-  const pb = path.join(project, ".pipebuilder");
-  await fs.mkdir(pb, { recursive: true });
-  const listFile = path.join(pb, "upload_files.txt"), tarFile = path.join(pb, "upload.tgz");
-  await fs.writeFile(listFile, files.join("\n") + "\n");
-  // Windows' own tar (bsdtar): a GNU tar earlier on PATH (e.g. from Git) reads "C:\..." as a remote host
-  const winTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
-  const tarExe = await fs.access(winTar).then(() => winTar, () => "tar");
-  const err = await new Promise((resolve) => {
-    const tar = spawn(tarExe, ["--format", "ustar", "-czf", tarFile, "-C", project, "-T", listFile], { windowsHide: true });
-    let stderr = "";
-    tar.stderr.on("data", (d) => { stderr += d; });
-    tar.on("error", (e) => resolve(e.message));
-    tar.on("close", (code) => resolve(code ? stderr.trim() || `tar exited with code ${code}` : null));
-  });
-  const data = err ? null : await fs.readFile(tarFile);
-  await fs.rm(listFile, { force: true });
-  await fs.rm(tarFile, { force: true });
-  if (err) return { ok: false, error: `Couldn't pack the project: ${err}` };
+  let data;
+  try { data = await tarGz(project, files); }
+  catch (err) { return { ok: false, error: `Couldn't pack the project: ${err.message}` }; }
   if (data.length > MAX_UPLOAD_MB * 1024 * 1024) {
     return { ok: false, error: `The project is ${Math.round(data.length / 1048576)} MB packed, too much to send through the terminal (limit ${MAX_UPLOAD_MB} MB). Move large data out of the project, or put it on the host.` };
   }
@@ -205,17 +257,30 @@ async function uploadProject(drv, pack, dir) {
   return { ok: true };
 }
 
+// ---------- Resuming ----------
+// Plain -resume picks up the most recent run in the folder, whatever it was: after a stub run (whose tasks
+// never match a real one) a real run would redo everything. So real runs resume the most recent *real* run,
+// by its session id from .nextflow/history (one line per run, ending in its command). With no history yet,
+// $PB_SESSION is empty and it's a plain -resume. Nextflow keeps a resumed run's session id, so the chain holds.
+const SESSION_RE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const findSession = `PB_SESSION=$(grep -v -e ' -stub' .nextflow/history 2>/dev/null | grep -oE '${SESSION_RE}' | tail -n 1)`;
+const sayResume = `{ if [ -n "$PB_SESSION" ]; then echo "PipeBuilder: reusing finished steps from run $PB_SESSION (-resume)"; ` +
+  `else echo "PipeBuilder: no earlier real run in this folder to reuse steps from, so every step runs"; fi; }`;
+
 // The command that runs the pipeline; it ends by printing the exit code and a one-line task summary
 function runCommand(dir, { stub, profile }, endMarker) {
   const nf = ["nextflow", "run", "main.nf", "-ansi-log", "false", "-with-trace", ".pipebuilder/trace.txt"];
   if (stub) nf.push("-stub", "-c", ".pipebuilder/stub.config");
-  else if (profile) nf.push("-profile", sq(profile));
+  else {
+    if (profile) nf.push("-profile", sq(profile));
+    nf.push("-resume", "$PB_SESSION"); // last, so an empty $PB_SESSION leaves a plain -resume
+  }
   // One line "PBT alias:STATUS ..." from trace.txt (FAILED wins over COMPLETED for a block)
   const summary = `awk -F'\\t' 'NR==1{for(i=1;i<=NF;i++){if($i=="name")n=i;if($i=="status")s=i};next}` +
     `{split($n,a," ");k=a[1];if(st[k]!="FAILED")st[k]=$s}END{printf "PBT";for(k in st)printf " %s:%s",k,st[k];print ""}' .pipebuilder/trace.txt 2>/dev/null`;
   return `cd ${rpath(dir)} && rm -f .pipebuilder/trace.txt && ` +
     `{ command -v nextflow >/dev/null || { echo "PipeBuilder: nextflow isn't available in this shell. Load it first (e.g. module load nextflow), then press Run again."; false; }; } && ` +
-    `${nf.join(" ")}; echo "${endMarker.cmd} $?"; ${summary}\r`;
+    `${stub ? "" : `${findSession} && ${sayResume} && `}${nf.join(" ")}; echo "${endMarker.cmd} $?"; ${summary}\r`;
 }
 
 // ---------- Batch jobs ----------
@@ -226,8 +291,9 @@ function runCommand(dir, { stub, profile }, endMarker) {
 const JOB_LOG = "pipebuilder_job.log";
 function jobScript(project, s) {
   const name = `pb_${path.basename(project).replace(/[^\w.-]/g, "_")}`.slice(0, 60);
-  const nf = ["nextflow", "run", "main.nf", "-ansi-log", "false", "-with-trace", ".pipebuilder/trace.txt", "-resume"];
+  const nf = ["nextflow", "run", "main.nf", "-ansi-log", "false", "-with-trace", ".pipebuilder/trace.txt"];
   if (s.profile) nf.push("-profile", sq(s.profile));
+  nf.push("-resume", "$PB_SESSION"); // the last real run's session (see findSession); empty: plain -resume
   return [
     "#!/bin/bash -l",
     "# Written by PipeBuilder: runs the pipeline as a batch job (submitted with qsub from the Terminal).",
@@ -244,6 +310,10 @@ function jobScript(project, s) {
     "",
     'echo "PipeBuilder: job ${JOB_ID:-?} started on $(hostname) at $(date)"',
     "rm -f .pipebuilder/trace.txt",
+    "",
+    "# Reuse the steps finished by the last real (not stub) run in this folder",
+    findSession,
+    sayResume,
     nf.join(" "),
     "code=$?",
     'echo "PipeBuilder: nextflow finished with exit code $code at $(date)"',
@@ -289,17 +359,89 @@ const DOWNLOAD_LOGS = [
   [".nextflow.log", "nextflow.log"],
   [".pipebuilder/trace.txt", "trace.txt"],
 ];
-// A Windows batch file (CRLF) that streams results/ and the logs from the host as a .tar.gz through ssh into
-// .pipebuilder/download.tar.gz, then unpacks it into .pipebuilder/download/. Saving it first means a failed
-// login (ssh exits 255) is reported as a failure, not as an empty download.
-// Prints "<doneTag> <exit code>" when it ends.
-function downloadScript({ user, host, dir }, doneTag) {
+// Only new or changed files are downloaded. Before the download, the app hashes the local results/ and logs
+// (MD5, keyed by their path on the host) and sends that list, inside a small bash script, to
+// <dir>/.pipebuilder/pb_download.sh through the logged-in terminal. The download's ssh runs that script: it
+// md5sums the host's files, packs only the ones whose line isn't in the local list, and adds the full list
+// of the host's files (.pb_remote.md5) so local files that are gone from the host can be removed too.
+const HELPER = ".pipebuilder/pb_download.sh";
+const REMOTE_LIST = ".pb_remote.md5";
+
+// "<md5>  <path on the host>" lines (md5sum's format) for the local results/ and downloaded logs
+async function localManifest(project) {
+  const crypto = require("crypto");
+  const { createReadStream } = require("fs");
+  const md5 = (file) => new Promise((resolve, reject) => {
+    const h = crypto.createHash("md5");
+    createReadStream(file).on("error", reject).on("data", (d) => h.update(d)).on("end", () => resolve(h.digest("hex")));
+  });
+  const lines = [];
+  async function walk(abs, rel) {
+    for (const e of await fs.readdir(abs, { withFileTypes: true }).catch(() => [])) {
+      const a = path.join(abs, e.name), r = `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(a, r);
+      else if (e.isFile()) lines.push(`${await md5(a)}  ${r}`);
+    }
+  }
+  await walk(path.join(project, "results"), "results");
+  for (const [from, to] of DOWNLOAD_LOGS) {
+    const a = path.join(project, "logs", to);
+    if (await fs.stat(a).then((s) => s.isFile(), () => false)) lines.push(`${await md5(a)}  ${from}`);
+  }
+  return lines;
+}
+
+// The bash script the download's ssh runs on the host (LF line ends). Its stdout is the .tar.gz.
+function downloadHelper(dir, localLines) {
   const esc = (s) => s.replace(/[.]/g, "\\.");
   const transform = DOWNLOAD_LOGS.map(([from, to]) => `s,^${esc(from)}$,logs/${to},`).join(";");
-  // --dereference: Nextflow publishes outputs as symlinks into work/ by default; send the files they point to
-  // (Windows can't create the links, and they'd point at nothing here anyway)
-  const remoteCmd = `cd ${sq(dir)} && tar czf - --dereference --ignore-failed-read --transform '${transform}' ` +
-    `results ${DOWNLOAD_LOGS.map(([from]) => from).join(" ")}`;
+  return [
+    "#!/bin/bash",
+    "# Written by PipeBuilder for Download results: sends only files that are new or changed (md5sum).",
+    'self=$(readlink -f "$0")',
+    `cd ${sq(dir)} || exit 3`,
+    'tmp=$(mktemp -d) || exit 4',
+    'trap \'rm -rf "$tmp"; rm -f "$self"\' EXIT',
+    "cat > \"$tmp/local.md5\" <<'PB_END_OF_LIST'",
+    ...localLines,
+    "PB_END_OF_LIST",
+    // find -L / --dereference: Nextflow publishes outputs as symlinks into work/; hash and send what they point to
+    "{",
+    "  [ -d results ] && find -L results -type f -print0 | xargs -0 -r md5sum",
+    `  for f in ${DOWNLOAD_LOGS.map(([from]) => sq(from)).join(" ")}; do [ -f "$f" ] && md5sum "$f"; done`,
+    `} 2>/dev/null | sed -E 's/^(\\\\?[0-9a-f]{32}) [ *]/\\1  /' > "$tmp/${REMOTE_LIST}"`,
+    `grep -Fxv -f "$tmp/local.md5" "$tmp/${REMOTE_LIST}" | sed -E 's/^\\\\?[0-9a-f]{32}  //' > "$tmp/send.txt"`,
+    `echo "PipeBuilder: $(wc -l < "$tmp/send.txt" | tr -d ' ') of $(wc -l < "$tmp/${REMOTE_LIST}" | tr -d ' ') files on the host are new or changed (md5sum); downloading only those." >&2`,
+    `tar czf - --dereference --ignore-failed-read --transform '${transform}' -T "$tmp/send.txt" -C "$tmp" ${REMOTE_LIST}`,
+    "",
+  ].join("\n");
+}
+
+// Write the helper into the host's run folder through the logged-in terminal (base64 of a gzip, echo off)
+async function sendDownloadHelper(drv, dir, text) {
+  const gz = zlib.gzipSync(Buffer.from(text, "utf8"), { level: 9 });
+  const lines = gz.toString("base64").match(/.{1,76}/g) || [];
+  const ready = marker("H"), done = marker("W");
+  const target = `${sq(dir)}/${HELPER}`;
+  drv.write(` stty -echo; mkdir -p ${sq(dir)}/.pipebuilder && echo ${ready.cmd} && base64 -d | gunzip > ${target}; stty echo; ` +
+    `[ -s ${target} ] && echo "${done.cmd} ok" || echo "${done.cmd} failed"\r`);
+  if (!await drv.waitFor(ready.re, 20000)) return { ok: false, error: `Couldn't write to ${dir}/.pipebuilder on the host.` };
+  for (let i = 0; i < lines.length; i += 40) {
+    drv.write(lines.slice(i, i + 40).join("\r") + "\r");
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  drv.write("\x04");
+  const r = await drv.waitFor(done.re, 60000);
+  if (!r || !/ok/.test(r[1])) return { ok: false, error: "Couldn't send the list of local files to the host. See the terminal for errors." };
+  return { ok: true };
+}
+
+// A Windows batch file (CRLF) that streams the new and changed files from the host as a .tar.gz through ssh
+// into .pipebuilder/download.tar.gz, then unpacks it into .pipebuilder/download/. Saving it first means a
+// failed login (ssh exits 255) is reported as a failure, not as an empty download.
+// Prints "<doneTag> <exit code>" when it ends.
+function downloadScript({ user, host, dir }, doneTag) {
+  const remoteCmd = `bash ${sq(`${dir}/${HELPER}`)}`;
   return [
     "@echo off",
     "rem Written by PipeBuilder: downloads results/ and the run's logs from the host (see remote.js)",
@@ -308,7 +450,8 @@ function downloadScript({ user, host, dir }, doneTag) {
     "echo.",
     `echo Downloading results/ and logs from ${user}@${host}:${dir}`,
     "echo Approve the login below (password / Duo) if the host asks for it.",
-    "echo Then it downloads without showing progress: big results can take a few minutes.",
+    "echo The host then checks which files are new or changed (md5sum) and sends only those, without",
+    "echo showing progress: big results can take a few minutes.",
     "echo.",
     `ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 ${user}@${host} "${remoteCmd}" > "%~dp0download.tar.gz"`,
     "if errorlevel 1 goto failed",
@@ -330,5 +473,5 @@ module.exports = {
   DEFAULTS, BIG_FILE_MB, loadRemoteSettings, saveRemoteSettings, remoteDir,
   projectFiles, packProject, shellDriver, marker, probeShell, nextflowVersion, needsPreviewOutputFlag,
   uploadProject, runCommand, stripAnsi, JOB_LOG, jobScript, submitCommand,
-  whereCommand, parseWhere, DOWNLOAD_LOGS, downloadScript,
+  whereCommand, parseWhere, DOWNLOAD_LOGS, downloadScript, localManifest, downloadHelper, sendDownloadHelper, REMOTE_LIST,
 };

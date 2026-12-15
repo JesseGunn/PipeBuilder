@@ -398,6 +398,58 @@ async function readTrace(file) {
 // ---------- IPC ----------
 
 // getProjectDir: returns the open project's folder, or null when no project is open.
+// Put a finished download (.pipebuilder/download/) into the project: only new or changed files arrived; they go
+// into results/, unchanged local files stay, local files that are gone from the host are removed (so results/
+// matches the host's, as a full download would), and the logs go in logs/.
+async function applyDownload(project, dl) {
+  // Only new or changed files arrived. Put them into results/, keep the unchanged local files, and remove
+  // local files that are no longer on the host (so results/ matches the host's, as a full download would).
+  const listText = await fs.readFile(path.join(dl, remote.REMOTE_LIST), "utf8").catch(() => null);
+  if (listText === null) {
+    return { error: "The host didn't send its list of files, so nothing in the project was changed. See the download's terminal for errors." };
+  }
+  const onHost = new Set(listText.split("\n").filter((l) => /^[0-9a-f]{32}  /.test(l)).map((l) => l.slice(34)));
+  const hostResults = [...onHost].filter((p) => p.startsWith("results/"));
+  const listFiles = async (d, rel = "") => {
+    const out = [];
+    for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) out.push(...await listFiles(path.join(d, e.name), r));
+      else out.push(r);
+    }
+    return out;
+  };
+  const got = { results: 0, unchanged: 0, removed: 0, logs: [] };
+  const arrived = await listFiles(path.join(dl, "results"));
+  for (const r of arrived) {
+    const to = path.join(project, "results", ...r.split("/"));
+    await fs.mkdir(path.dirname(to), { recursive: true });
+    await fs.rm(to, { recursive: true, force: true });
+    await fs.rename(path.join(dl, "results", ...r.split("/")), to);
+  }
+  got.results = arrived.length;
+  if (hostResults.length) {
+    const resultsDir = path.join(project, "results");
+    for (const r of await listFiles(resultsDir)) {
+      if (!onHost.has(`results/${r}`)) { await fs.rm(path.join(resultsDir, ...r.split("/")), { force: true }); got.removed++; }
+    }
+    // Folders left empty by the removals
+    const prune = async (d) => {
+      for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) if (e.isDirectory()) await prune(path.join(d, e.name));
+      if (d !== resultsDir && !(await fs.readdir(d).catch(() => [1])).length) await fs.rmdir(d).catch(() => {});
+    };
+    await prune(resultsDir);
+    got.unchanged = hostResults.length - arrived.length;
+  }
+  for (const name of await fs.readdir(path.join(dl, "logs")).catch(() => [])) {
+    await fs.mkdir(path.join(project, "logs"), { recursive: true });
+    await fs.rm(path.join(project, "logs", name), { force: true });
+    await fs.rename(path.join(dl, "logs", name), path.join(project, "logs", name));
+    got.logs.push(name);
+  }
+  return { ...got, hostFiles: onHost.size };
+}
+
 function register(ipcMain, { shell, dialog, BrowserWindow, terminalSession }, getProjectDir) {
   let current = null; // { child, container, project }
 
@@ -535,7 +587,13 @@ function register(ipcMain, { shell, dialog, BrowserWindow, terminalSession }, ge
         drv.write(remote.whereCommand(dir, m));
         const r = await drv.waitFor(m.re, 15000);
         const where = r && remote.parseWhere(r[1]);
-        if (where) return { ok: true, ...where };
+        if (where) {
+          // Tell the host what's already here, so only new or changed files come back
+          const local = await remote.localManifest(project);
+          const sent = await remote.sendDownloadHelper(drv, where.dir, remote.downloadHelper(where.dir, local));
+          if (!sent.ok) return { ok: false, error: sent.error };
+          return { ok: true, ...where, localFiles: local.length };
+        }
         if (r && /NODIR/.test(r[1])) noDir = true;
       } finally { drv.close(); }
     }
@@ -546,7 +604,8 @@ function register(ipcMain, { shell, dialog, BrowserWindow, terminalSession }, ge
     };
   });
   // 2) Run the download in a fresh local terminal (termId), where ssh can ask for the password / Duo, and wait
-  //    for it to end. Then replace the project's results/ with the downloaded one and put the logs in logs/.
+  //    for it to end. Only new or changed files arrive: they go into results/ (unchanged files stay, files gone
+  //    from the host are removed) and the logs into logs/.
   ipcMain.handle("remote:download", async (_e, termId, where) => {
     const project = getProjectDir();
     if (!project) return { ok: false, error: "Open a project first." };
@@ -585,28 +644,10 @@ function register(ipcMain, { shell, dialog, BrowserWindow, terminalSession }, ge
       };
     }
 
-    // Swap in what arrived: results/ replaces the local one; logs go in logs/
-    const countFiles = async (d) => {
-      let n = 0;
-      for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
-        n += e.isDirectory() ? await countFiles(path.join(d, e.name)) : 1;
-      }
-      return n;
-    };
-    const got = { results: 0, logs: [] };
-    if (await exists(path.join(dl, "results"))) {
-      got.results = await countFiles(path.join(dl, "results"));
-      await fs.rm(path.join(project, "results"), { recursive: true, force: true });
-      await fs.rename(path.join(dl, "results"), path.join(project, "results"));
-    }
-    for (const name of await fs.readdir(path.join(dl, "logs")).catch(() => [])) {
-      await fs.mkdir(path.join(project, "logs"), { recursive: true });
-      await fs.rm(path.join(project, "logs", name), { force: true });
-      await fs.rename(path.join(dl, "logs", name), path.join(project, "logs", name));
-      got.logs.push(name);
-    }
+    const got = await applyDownload(project, dl);
     await fs.rm(dl, { recursive: true, force: true });
-    if (!got.results && !got.logs.length) return { ok: false, error: `Nothing to download: ${where.dir} on the host has no results/ or logs yet.` };
+    if (got.error) return { ok: false, error: got.error };
+    if (!got.hostFiles) return { ok: false, error: `Nothing to download: ${where.dir} on the host has no results/ or logs yet.` };
     return { ok: true, ...got };
   });
 
@@ -753,4 +794,4 @@ function register(ipcMain, { shell, dialog, BrowserWindow, terminalSession }, ge
   return { terminalRunActive: () => current?.kind === "terminal" };
 }
 
-module.exports = { register, generateWorkflow, writeConfigParams, configFileEdits };
+module.exports = { register, generateWorkflow, writeConfigParams, configFileEdits, applyDownload };

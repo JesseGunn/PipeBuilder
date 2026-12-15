@@ -184,11 +184,14 @@ homer/findpeaks [HOMER_FINDPEAKS] ip:tag_dir(val,path) control:tag_dir(val,path)
 homer/maketagdir [HOMER_MAKETAGDIR] bam:bam(val,path) > tagdir:tag_dir(val,path)
 homer/pos2bed [HOMER_POS2BED] peaks:homer_peaks(val,path) > bed:bed(val,path)
 ### 09_coverage
+deeptools/bamcompare [BAMCOMPARE] ip:bam_indexed(val,path,path) control:bam_indexed(val,path,path) > bigwig:bigwig(val,path)
 deeptools/bamcoverage [BAMCOVERAGE] bam:bam_indexed(val,path,path) > bigwig:bigwig(val,path)
 deeptools/computematrix [COMPUTEMATRIX] bigwig:bigwig(val,path) regions:bed(val,path) > matrix:deeptools_matrix(val,path)
+deeptools/computematrix_refpoint [COMPUTEMATRIX_REFPOINT] bigwig:bigwig(val,path[]) regions:bed(val,path) > matrix:deeptools_matrix(val,path) sorted_regions:bed(val,path)
 deeptools/multibwsummary [MULTIBWSUMMARY] bigwigs:any<path[]> > matrix:npz<path>
 deeptools/plotcorrelation [PLOTCORRELATION] matrix:npz<path> > plot:png<path>
 deeptools/plotfingerprint [PLOTFINGERPRINT] bam:bam_indexed(val,path,path) > plot:png(val,path)
+deeptools/plotheatmap [PLOTHEATMAP] matrix:deeptools_matrix(val,path) > plot:png(val,path)
 deeptools/plotprofile [PLOTPROFILE] matrix:deeptools_matrix(val,path) > plot:png(val,path)
 mosdepth [MOSDEPTH] bam:bam_indexed(val,path,path) > summary:mosdepth_summary(val,path) dist:mosdepth_dist(val,path) per_base:bed(val,path)
 ucsc/bedgraphtobigwig [UCSC_BEDGRAPHTOBIGWIG] bedgraph:bedgraph(val,path) sizes:fai|chrom_sizes(val,path) > bigwig:bigwig(val,path)

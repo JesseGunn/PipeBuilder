@@ -395,8 +395,8 @@ function openItemMenu(x, y, row) {
   const dest = row.dataset.dest; // a folder: itself; a file: its folder
   showMenu(x, y, rel + (folder ? "/" : ""), [
     !folder && { icon: "▤", label: "Open", action: () => { selectRow(row); openFile({ source: "project", path: rel, name }); } },
-    !folder && { icon: "↗", label: "Open outside", title: "Open in the program Windows uses for it",
-      action: async () => { const r = await api.openProjectFileOutside(rel); if (!r?.ok) flashStatus(`Couldn't open ${name}: ${r?.error}`, true); } },
+    !folder && { icon: "↗", label: "Open outside", title: "Open in the program Windows uses for it (scripts open in a text editor, never run)",
+      action: () => openOutside(rel, name, isFileDirty(fileTabs.get(`file:project:${rel}`))) },
     { icon: "📂", label: "Reveal in File Explorer", action: () => api.revealProjectItem(rel) },
     "-",
     { icon: "+", label: folder ? "New file or folder in here…" : "New file or folder…", action: () => openMakeMenu(x, y, dest) },
@@ -895,7 +895,7 @@ function showFileView(entry) {
   previewBtn.textContent = cells ? "Cells" : "Preview";
   previewBtn.title = cells ? "Edit the file cell by cell (Ctrl+Shift+V)" : "Show the file as it looks (Ctrl+Shift+V)";
   $("fileReload").hidden = !entry.viewUrl;
-  $("fileOutside").hidden = !((entry.viewUrl || cells) && entry.src.source === "project");
+  $("fileOutside").hidden = entry.src.source !== "project"; // any project file, including scripts
   setFileMode(entry.kind === "image" ? "preview" : cells ? nbMode : toggle ? mdMode : "source");
 }
 
@@ -940,11 +940,19 @@ $("fileReload").addEventListener("click", async () => {
   }
   if (shownFile === entry) showFileView(entry);
 });
-$("fileOutside").addEventListener("click", async () => {
+// Open a project file in another program. Scripts open in a text editor (VS Code or Notepad), never run.
+async function openOutside(rel, name, unsaved = false) {
+  const res = await api.openProjectFileOutside(rel);
+  if (!res?.ok) { flashStatus(`Couldn't open ${name}: ${res?.error}`, true); return; }
+  const where = res.editor ? ` in ${res.editor}` : "";
+  flashStatus(unsaved ? `Opened ${name}${where}. It has unsaved changes here: save first to see them there.` : `Opened ${name}${where}.`, unsaved);
+}
+$("fileOutside").addEventListener("click", () => {
   const entry = shownFile;
-  if (entry?.src.source !== "project") return;
-  const res = await api.openProjectFileOutside(entry.src.path);
-  if (!res?.ok) flashStatus(`Couldn't open ${entry.title}: ${res?.error}`, true);
+  if (entry?.src.source === "project") openOutside(entry.src.path, entry.title, isFileDirty(entry));
+});
+$("binOutside").addEventListener("click", () => {
+  if (shownBin) openOutside(`bin/${shownBin.name}`, `bin/${shownBin.name}`, shownBin.text !== shownBin.saved);
 });
 $("fileText").addEventListener("scroll", () => { $("fileGutter").scrollTop = $("fileText").scrollTop; });
 
@@ -3846,6 +3854,213 @@ async function closeActiveTerminal() {
   if (terms.length) selectTerminal(terms[terms.length - 1]);
   else { updateTermList(); hidePanel(); }
 }
+// ---------- SSH button: one saved login line, typed into the terminal with one click ----------
+const sshStore = {
+  get command() { try { return localStorage.getItem("sshCommand") || ""; } catch { return ""; } },
+  set command(v) { try { localStorage.setItem("sshCommand", v); } catch {} },
+  get newTerm() { try { return localStorage.getItem("sshNewTerm") === "1"; } catch { return false; } },
+  set newTerm(v) { try { localStorage.setItem("sshNewTerm", v ? "1" : "0"); } catch {} },
+};
+function updateSshButton() {
+  const cmd = sshStore.command;
+  $("termSsh").title = cmd ? `Run in the terminal: ${cmd}` : "Set up your ssh login first (✎)";
+}
+function openSshEditor() {
+  $("sshCommand").value = sshStore.command;
+  $("sshNewTerm").checked = sshStore.newTerm;
+  $("sshCommand").classList.remove("bad");
+  $("sshEditor").hidden = false;
+  $("sshCommand").focus();
+  $("sshCommand").select();
+}
+const closeSshEditor = () => { $("sshEditor").hidden = true; };
+function saveSshEditor() {
+  const cmd = $("sshCommand").value.trim();
+  if (/[\r\n]/.test(cmd)) { $("sshCommand").classList.add("bad"); return false; }
+  sshStore.command = cmd;
+  sshStore.newTerm = $("sshNewTerm").checked;
+  updateSshButton();
+  closeSshEditor();
+  return true;
+}
+async function runSsh() {
+  const cmd = sshStore.command;
+  if (!cmd) { openSshEditor(); return; }
+  // A new terminal if asked for, if the shown one has ended, or if it's the one a remote run is using
+  const old = activeTerm;
+  const fresh = !!old && (sshStore.newTerm || (!old.id && !old.starting) || isRunTerminal(old));
+  if (panelEl.hidden || panelEl.dataset.panel !== "terminal") {
+    panelEl.hidden = false;
+    panelEl.dataset.panel = "terminal";
+    panelEl.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === "terminal"));
+    applyPanelHeight();
+    if (currentView === "pipeline") resizeCanvas();
+  }
+  await openTerminal({ another: fresh });
+  const t = activeTerm;
+  // Wait for a shell that's still starting
+  for (let i = 0; t && !t.id && t.starting && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+  if (!t?.id) { flashStatus("The terminal didn't start, so the ssh command wasn't run.", true); return; }
+  api.termWrite(t.id, cmd + "\r");
+  t.term.focus();
+}
+$("termSsh").addEventListener("click", runSsh);
+$("termSshEdit").addEventListener("click", () => ($("sshEditor").hidden ? openSshEditor() : closeSshEditor()));
+$("sshSave").addEventListener("click", saveSshEditor);
+$("sshSaveRun").addEventListener("click", () => { if (saveSshEditor()) runSsh(); });
+$("sshCancel").addEventListener("click", closeSshEditor);
+$("sshCommand").addEventListener("input", () => $("sshCommand").classList.remove("bad"));
+$("sshEditor").addEventListener("keydown", (e) => {
+  e.stopPropagation(); // keep app shortcuts out of the box
+  if (e.key === "Escape") { e.preventDefault(); closeSshEditor(); }
+  if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.type === "text") { e.preventDefault(); saveSshEditor(); }
+});
+document.addEventListener("mousedown", (e) => {
+  if (!$("sshEditor").hidden && !e.target.closest(".ssh-group")) closeSshEditor();
+});
+updateSshButton();
+
+// ---------- Load env button: chosen modules, then one conda environment, typed into the terminal ----------
+// Saved as { modules: [{ name, on }], condas: [name], conda: index of the chosen environment or -1 }
+const envStore = {
+  load() {
+    try {
+      const v = JSON.parse(localStorage.getItem("envSetup") || "null");
+      if (v && Array.isArray(v.modules) && Array.isArray(v.condas)) return v;
+    } catch {}
+    return { modules: [], condas: [], conda: -1 };
+  },
+  save(v) { try { localStorage.setItem("envSetup", JSON.stringify(v)); } catch {} },
+};
+// The line typed into the terminal: bare module names are grouped into one "module load"; lines with
+// spaces run as written, in their place; the conda environment comes last.
+function envCommand(v) {
+  const steps = [];
+  let names = [];
+  const flush = () => { if (names.length) steps.push(`module load ${names.join(" ")}`); names = []; };
+  for (const m of v.modules) {
+    const line = (m.name || "").trim();
+    if (!m.on || !line) continue;
+    if (/\s/.test(line)) { flush(); steps.push(line); } else names.push(line);
+  }
+  flush();
+  const env = (v.condas[v.conda] || "").trim();
+  if (env) steps.push(/\s/.test(env) ? env : `conda activate ${env}`);
+  return steps.join("; ");
+}
+function updateEnvButton() {
+  const cmd = envCommand(envStore.load());
+  $("termEnv").title = cmd ? `Run in the terminal: ${cmd}` : "Choose modules and a conda environment first (✎)";
+}
+
+let envDraft = null; // the settings being edited
+function renderEnvEditor() {
+  const v = envDraft;
+  const row = (cls) => Object.assign(document.createElement("div"), { className: `env-row ${cls}` });
+  const del = (onClick) => {
+    const b = Object.assign(document.createElement("button"), { className: "env-del", textContent: "✕", title: "Remove" });
+    b.addEventListener("click", () => { onClick(); renderEnvEditor(); });
+    return b;
+  };
+  const text = (value, placeholder, onInput) => {
+    const i = Object.assign(document.createElement("input"), { type: "text", value, placeholder, spellcheck: false });
+    i.addEventListener("input", () => { onInput(i.value); updateEnvPreview(); });
+    return i;
+  };
+  $("envModules").replaceChildren(...v.modules.map((m, i) => {
+    const r = row("env-module");
+    const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: m.on, title: "Load this one" });
+    cb.addEventListener("change", () => { m.on = cb.checked; updateEnvPreview(); });
+    const up = Object.assign(document.createElement("button"), { className: "env-del", textContent: "↑", title: "Load earlier", disabled: i === 0 });
+    up.addEventListener("click", () => { [v.modules[i - 1], v.modules[i]] = [v.modules[i], v.modules[i - 1]]; renderEnvEditor(); });
+    r.append(cb, text(m.name, "e.g. nextflow  or  samtools/1.21", (x) => { m.name = x; }), up, del(() => v.modules.splice(i, 1)));
+    return r;
+  }));
+  if (!v.modules.length) $("envModules").append(Object.assign(document.createElement("div"), { className: "env-empty", textContent: "No modules yet." }));
+  const none = row("env-conda");
+  const noneRadio = Object.assign(document.createElement("input"), { type: "radio", name: "envConda", checked: v.conda < 0 });
+  noneRadio.addEventListener("change", () => { v.conda = -1; updateEnvPreview(); });
+  none.append(noneRadio, Object.assign(document.createElement("span"), { className: "env-none", textContent: "None" }));
+  $("envCondas").replaceChildren(none, ...v.condas.map((name, i) => {
+    const r = row("env-conda");
+    const rb = Object.assign(document.createElement("input"), { type: "radio", name: "envConda", checked: v.conda === i, title: "Activate this one" });
+    rb.addEventListener("change", () => { v.conda = i; updateEnvPreview(); });
+    r.append(rb, text(name, "e.g. nextflow_latest", (x) => { v.condas[i] = x; }), del(() => {
+      v.condas.splice(i, 1);
+      if (v.conda === i) v.conda = -1; else if (v.conda > i) v.conda--;
+    }));
+    return r;
+  }));
+  updateEnvPreview();
+}
+function updateEnvPreview() {
+  const cmd = envCommand(envDraft);
+  $("envPreview").textContent = cmd ? `$ ${cmd}` : "Nothing selected to run.";
+  $("envPreview").classList.toggle("empty", !cmd);
+}
+function openEnvEditor() {
+  envDraft = structuredClone(envStore.load());
+  if (!envDraft.modules.length) envDraft.modules.push({ name: "", on: true });
+  renderEnvEditor();
+  $("envEditor").hidden = false;
+  $("envModules").querySelector('input[type="text"]')?.focus();
+}
+const closeEnvEditor = () => { $("envEditor").hidden = true; envDraft = null; };
+function saveEnvEditor() {
+  const v = envDraft;
+  // Drop empty rows; keep the chosen environment pointing at the same name
+  const chosen = v.condas[v.conda];
+  const clean = {
+    modules: v.modules.map((m) => ({ name: m.name.trim(), on: !!m.on })).filter((m) => m.name),
+    condas: v.condas.map((c) => c.trim()).filter(Boolean),
+  };
+  clean.conda = chosen?.trim() ? clean.condas.indexOf(chosen.trim()) : -1;
+  envStore.save(clean);
+  updateEnvButton();
+  closeEnvEditor();
+}
+async function runEnv() {
+  const cmd = envCommand(envStore.load());
+  if (!cmd) { openEnvEditor(); return; }
+  if (isRunTerminal(activeTerm)) {
+    flashStatus("This terminal is running the pipeline: switch to another terminal (or open a new one) to load modules there.", true);
+    return;
+  }
+  // Modules belong in the shell you're working in (usually your ssh session), so it's always the shown terminal
+  if (panelEl.hidden || panelEl.dataset.panel !== "terminal") showPanel("terminal");
+  await openTerminal();
+  const t = activeTerm;
+  for (let i = 0; t && !t.id && t.starting && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+  if (!t?.id) { flashStatus("The terminal didn't start, so nothing was loaded.", true); return; }
+  api.termWrite(t.id, cmd + "\r");
+  t.term.focus();
+}
+$("termEnv").addEventListener("click", runEnv);
+$("termEnvEdit").addEventListener("click", () => ($("envEditor").hidden ? openEnvEditor() : closeEnvEditor()));
+$("envAddModule").addEventListener("click", () => {
+  envDraft.modules.push({ name: "", on: true });
+  renderEnvEditor();
+  [...$("envModules").querySelectorAll('input[type="text"]')].pop()?.focus();
+});
+$("envAddConda").addEventListener("click", () => {
+  envDraft.condas.push("");
+  envDraft.conda = envDraft.condas.length - 1; // a new environment is usually the one you want
+  renderEnvEditor();
+  [...$("envCondas").querySelectorAll('input[type="text"]')].pop()?.focus();
+});
+$("envSave").addEventListener("click", saveEnvEditor);
+$("envSaveRun").addEventListener("click", () => { saveEnvEditor(); runEnv(); });
+$("envCancel").addEventListener("click", closeEnvEditor);
+$("envEditor").addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") { e.preventDefault(); closeEnvEditor(); }
+  if (e.key === "Enter" && e.target.type === "text") { e.preventDefault(); saveEnvEditor(); }
+});
+document.addEventListener("mousedown", (e) => {
+  if (!$("envEditor").hidden && !e.target.closest("#envEditor") && !e.target.closest("#termEnvEdit")) closeEnvEditor();
+});
+updateEnvButton();
+
 $("termNew").addEventListener("click", () => openTerminal({ another: true }));
 $("termKill").addEventListener("click", closeActiveTerminal);
 $("termSelect").addEventListener("change", (e) => {
@@ -4136,7 +4351,7 @@ async function downloadResults() {
   downloading = true;
   updateRunButton();
   try {
-    setRunState("Finding the run folder on the host…", "busy");
+    setRunState("Finding the run folder on the host and listing local files…", "busy");
     const where = await api.remoteDownloadInfo(candidates);
     if (!where.ok) { setRunState("Download failed", "fail"); logLine(`✕ ${where.error}`, "err"); return; }
     logLine(`Downloading results/ and logs from ${where.user}@${where.host}:${where.dir}${where.hasResults ? "" : " (no results/ there yet: just the logs)"}`, "info");
@@ -4150,12 +4365,17 @@ async function downloadResults() {
     if (!t.id) { setRunState("Download failed", "fail"); logLine("✕ Couldn't start a terminal for the download.", "err"); return; }
     const res = await api.remoteDownload(t.id, where);
     if (!res.ok) { setRunState("Download failed", "fail"); logLine(`✕ ${res.error}`, "err"); flashStatus(res.error, true); return; }
+    const s = (n) => (n === 1 ? "" : "s");
     const parts = [];
-    if (res.results) parts.push(`results/ (${res.results} file${res.results === 1 ? "" : "s"})`);
+    if (res.results) parts.push(`${res.results} new or changed file${s(res.results)} in results/`);
     if (res.logs.length) parts.push(`logs/ (${res.logs.join(", ")})`);
+    const extra = [];
+    if (res.unchanged) extra.push(`${res.unchanged} unchanged file${s(res.unchanged)} kept (same md5sum)`);
+    if (res.removed) extra.push(`${res.removed} file${s(res.removed)} no longer on the host removed`);
+    const summary = parts.length ? `Downloaded ${parts.join(" and ")}` : "Everything was already up to date: nothing new to download";
     setRunState("✓ Downloaded", "ok");
-    logLine(`✓ Downloaded ${parts.join(" and ")} into the project.`, "ok");
-    flashStatus(`Downloaded ${parts.join(" and ")}`);
+    logLine(`✓ ${summary}${extra.length ? `; ${extra.join(", ")}` : ""}.`, "ok");
+    flashStatus(summary);
     refreshExplorer();
   } finally {
     downloading = false;
@@ -4229,11 +4449,16 @@ function updateDirty() {
 setInterval(updateDirty, 800);
 
 // Replace the grid with a saved pipeline. Returns a list of problems (e.g. channels that no longer exist).
-function loadGraph(data) {
-  [...blocks].forEach((b) => closeTab(findTab(`block:${b.id}`)));
+// restore: undo/redo going back to an earlier state of the same grid, so open block tabs, run marks,
+// the view and the selection stay where they can.
+function loadGraph(data, { restore = false } = {}) {
+  const was = restore ? { selected, editing: currentView === "block" ? editingBlock?.id : null } : null;
+  if (!restore) {
+    [...blocks].forEach((b) => closeTab(findTab(`block:${b.id}`)));
+    runStatus.clear();
+  }
   blocks.length = 0;
   connections.length = 0;
-  runStatus.clear();
   for (const k of Object.keys(blockCounters)) delete blockCounters[k];
   const problems = [];
   const byId = new Map();
@@ -4259,11 +4484,96 @@ function loadGraph(data) {
     connections.push({ kind: "connection", from, out: c.out, to, in: c.in });
   }
   compactPublishBlocks();
+  if (restore) {
+    afterRestore(was, byId);
+    return problems;
+  }
   if (data.view) Object.assign(view, data.view);
   setSelected(null);
   showPipeline();
   return problems;
 }
+
+function afterRestore(was, byId) {
+  // Block tabs: close the ones whose block is gone, rename the rest, and point the open editor at the new copy
+  for (const tab of [...tabsEl.children]) {
+    const m = tab.dataset.key.match(/^block:(\d+)$/);
+    if (!m) continue;
+    const b = byId.get(Number(m[1]));
+    if (!b || !blocks.includes(b)) { closeTab(tab); continue; }
+    tab.querySelector(".tab-label").textContent = `${blockTitle(b)} · main.nf`;
+  }
+  if (was.editing != null && byId.get(was.editing) && currentView === "block") {
+    const b = byId.get(was.editing);
+    if (scriptText.value !== b.script) showBlockEditor(b);
+    else { editingBlock = b; updateEditorState(); }
+  }
+  for (const id of [...runStatus.keys()]) if (!byId.has(id)) runStatus.delete(id);
+  // Keep the same block or connection selected if it still exists
+  const s = was.selected;
+  let sel = null;
+  if (s?.kind === "block") sel = byId.get(s.id) || null;
+  else if (s?.kind === "connection") {
+    sel = connections.find((c) => c.from.id === s.from.id && c.out === s.out && c.to.id === s.to.id && c.in === s.in) || null;
+  }
+  setSelected(sel);
+}
+
+// ---------- Undo / redo (the grid: blocks, connections, settings, names and block scripts) ----------
+// The grid is recorded once each change settles (not mid-drag or mid-word), so one drag or one burst of
+// typing is one step. Panning and zooming aren't changes. Opening a pipeline starts a fresh history.
+const UNDO_LIMIT = 200;
+const undoStack = [], redoStack = [];
+let historyTop = null;   // the grid as last recorded
+let pointerHeld = false; // a drag on the grid is under way
+let lastTyped = 0;       // time of the last keystroke or edit in a field
+const gridState = () => { const { blocks: b, connections: c } = serializeGraph(); return JSON.stringify({ blocks: b, connections: c }); };
+
+function recordHistory() {
+  if (pointerHeld || Date.now() - lastTyped < 600) return;
+  const s = gridState();
+  if (historyTop === null) { historyTop = s; return; }
+  if (s === historyTop) return;
+  undoStack.push(historyTop);
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+  historyTop = s;
+  updateUndoButtons();
+}
+function resetHistory() {
+  undoStack.length = 0;
+  redoStack.length = 0;
+  historyTop = gridState();
+  updateUndoButtons();
+}
+function stepHistory(from, to, verb) {
+  lastTyped = 0;
+  recordHistory(); // a change that hasn't been recorded yet is undone first
+  if (!from.length) { flashStatus(`Nothing to ${verb}.`); return; }
+  to.push(historyTop);
+  historyTop = from.pop();
+  const before = blocks.length;
+  loadGraph(JSON.parse(historyTop), { restore: true });
+  updateUndoButtons();
+  updateDirty();
+  const diff = blocks.length - before;
+  flashStatus(`${verb === "undo" ? "Undid" : "Redid"} a change` +
+    (diff ? ` (${Math.abs(diff)} block${Math.abs(diff) === 1 ? "" : "s"} ${diff > 0 ? "back" : "removed"})` : "") + ".");
+}
+const undo = () => stepHistory(undoStack, redoStack, "undo");
+const redo = () => stepHistory(redoStack, undoStack, "redo");
+
+function updateUndoButtons() {
+  $("undoBtn").disabled = !undoStack.length;
+  $("redoBtn").disabled = !redoStack.length;
+}
+document.addEventListener("pointerdown", (e) => { if (e.target === canvas) pointerHeld = true; }, true);
+window.addEventListener("pointerup", () => { pointerHeld = false; }, true);
+window.addEventListener("blur", () => { pointerHeld = false; });
+for (const t of ["input", "keydown"]) document.addEventListener(t, () => { lastTyped = Date.now(); }, true);
+setInterval(recordHistory, 300);
+$("undoBtn").addEventListener("click", undo);
+$("redoBtn").addEventListener("click", redo);
 
 async function savePipeline(saveAs = false) {
   const res = await api.savePipeline(serializeGraph(), saveAs ? null : savePath, saveAs);
@@ -4291,6 +4601,7 @@ function applyLoaded(res, label) {
   savePath = res.path;
   savedSnapshot = snapshot();
   updateDirty();
+  resetHistory();
   flashStatus(problems.length
     ? `Opened ${label} with problems: ${problems.join("; ")}`
     : `Opened ${label}: ${blocks.length} blocks, ${connections.length} connections`, problems.length > 0);
@@ -5146,6 +5457,9 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") fileMenu.classList.remove("open");
   if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || currentView !== "pipeline") return;
+  // Grid undo/redo (in a text field these keys stay with the field's own undo)
+  if (e.ctrlKey && key === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
+  if (e.ctrlKey && (key === "y" || (key === "z" && e.shiftKey))) { e.preventDefault(); redo(); return; }
 
   const c = viewCenter();
   const step = e.shiftKey ? 200 : 60;

@@ -284,19 +284,46 @@ ipcMain.handle("project:writeFile", async (_event, relPath, content) => {
 });
 
 // Open a project file in the program Windows uses for it (e.g. an HTML report in the browser)
+// Windows' default action for scripts is often to RUN them (.py, .sh, .bat…), so "Open outside" opens
+// those (and files with no extension, like many bin/ scripts) in a text editor instead: VS Code if it's
+// installed, otherwise Notepad. Programs are never started.
+const OPENS_BY_RUNNING = new Set([".py", ".pyw", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".psm1", ".js", ".mjs",
+  ".cjs", ".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".pl", ".rb", ".php", ".hta", ".reg", ".nf"]);
+const NEVER_OPEN = new Set([".exe", ".com", ".msi", ".scr", ".lnk", ".cpl", ".jar", ".pif", ".appx", ".msix"]);
+async function textEditor() {
+  const candidates = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Programs", "Microsoft VS Code", "Code.exe"),
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, "Microsoft VS Code", "Code.exe"),
+  ].filter(Boolean);
+  for (const c of candidates) if (await exists(c)) return { exe: c, name: "VS Code" };
+  return { exe: path.join(process.env.SystemRoot || "C:\\Windows", "notepad.exe"), name: "Notepad" };
+}
+async function openOutside(full) {
+  const ext = path.extname(full).toLowerCase();
+  const isDir = (await fs.stat(full)).isDirectory();
+  if (!isDir && NEVER_OPEN.has(ext)) throw new Error("PipeBuilder doesn't start programs. Use Reveal in File Explorer instead.");
+  if (!isDir && (OPENS_BY_RUNNING.has(ext) || !ext)) {
+    const editor = await textEditor();
+    const child = require("child_process").spawn(editor.exe, [full], { detached: true, stdio: "ignore", windowsHide: false });
+    await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+    child.unref();
+    return { ok: true, editor: editor.name };
+  }
+  const error = await shell.openPath(full);
+  return error ? { ok: false, error } : { ok: true };
+}
+
 ipcMain.handle("project:openOutside", async (_event, relPath) => {
   try {
     if (!currentProject) throw new Error("No project is open.");
     const root = path.resolve(currentProject);
     const full = path.resolve(root, String(relPath));
     if (!full.startsWith(root + path.sep)) throw new Error("That file is outside the project.");
-    const error = await shell.openPath(full);
-    return error ? { ok: false, error } : { ok: true };
+    return await openOutside(full);
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
-
 // Files served to the image and HTML viewers (pbview://). Only the open project and the bundled
 // libraries can be reached; anything else is a 404.
 const VIEW_TYPES = {

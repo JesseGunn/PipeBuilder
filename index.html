@@ -106,6 +106,10 @@
         <canvas id="grid"></canvas>
         <div class="run-bar">
           <span class="docker-state" id="dockerState" title="Docker status"><span class="dot"></span><span class="docker-label">Docker</span></span>
+          <span class="undo-group">
+            <button id="undoBtn" title="Undo the last change to the grid (Ctrl+Z)" disabled>↶</button>
+            <button id="redoBtn" title="Redo (Ctrl+Y or Ctrl+Shift+Z)" disabled>↷</button>
+          </span>
           <button id="savePipeline" title="Save the pipeline on the grid (Ctrl+S)">💾 Save</button>
           <select id="runTarget" title="Where to run the pipeline">
             <option value="local">Stub run · this computer (Docker)</option>
@@ -140,7 +144,7 @@
             <button data-mode="source" title="Show the file's text (Ctrl+Shift+V)">Source</button>
           </div>
           <button id="fileReload" title="Load the file again from disk" hidden>⟳ Reload</button>
-          <button id="fileOutside" title="Open the file in the program Windows uses for it" hidden>Open outside</button>
+          <button id="fileOutside" title="Open the file in the program Windows uses for it. Scripts open in a text editor (VS Code, or Notepad) and aren't run." hidden>Open outside</button>
           <span class="script-badge" id="fileBadge">Read-only</span>
           <button id="fileSave" title="Save the file (Ctrl+S)" hidden>Save</button>
         </div>
@@ -178,6 +182,7 @@
           <span class="script-badge" id="binBadge"></span>
           <button id="binCheck" title="Look for Python syntax errors (uses the Python on this computer; nothing is run)">✓ Check</button>
           <button id="binMakeBlock" title="Turn this script into a block you can drag onto the grid">Make block…</button>
+          <button id="binOutside" title="Open this script in a text editor (VS Code, or Notepad). It isn't run.">Open outside</button>
           <button id="binSave" title="Save to bin/ (Ctrl+S)">Save</button>
         </div>
         <div class="script-main">
@@ -218,6 +223,40 @@
           <button id="runOpenFolder" class="output-only" hidden>Open project folder</button>
           <button id="runStop" class="output-only" hidden>■ Stop</button>
           <button id="runDownload" class="output-only" hidden title="Copy results/ and the run's logs from the host's run folder into this project (results/ is replaced; logs go in logs/). work/ isn't copied.">⬇ Download results</button>
+          <span class="ssh-group terminal-only">
+            <button id="termSsh" title="Run your saved ssh login in the terminal">⇄ SSH</button>
+            <button id="termSshEdit" title="Edit the ssh login command">✎</button>
+            <div class="ssh-editor" id="sshEditor" hidden>
+              <label for="sshCommand">SSH login command</label>
+              <input id="sshCommand" type="text" spellcheck="false" placeholder="ssh username@cluster.example.edu" />
+              <label class="ssh-check"><input type="checkbox" id="sshNewTerm" /> Open it in a new terminal each time</label>
+              <div class="ssh-note">Clicking SSH types this into the terminal and presses Enter. Type passwords and Duo codes in the terminal when asked; don't save them here.</div>
+              <div class="ssh-actions">
+                <button id="sshSave" class="primary">Save</button>
+                <button id="sshSaveRun">Save and run</button>
+                <button id="sshCancel">Cancel</button>
+              </div>
+            </div>
+          </span>
+          <span class="ssh-group terminal-only">
+            <button id="termEnv" title="Load your chosen modules and conda environment in the terminal">⬢ Load env</button>
+            <button id="termEnvEdit" title="Choose the modules and conda environment to load">✎</button>
+            <div class="ssh-editor env-editor" id="envEditor" hidden>
+              <div class="env-head">Modules <span class="env-sub">ticked ones are loaded, in this order</span></div>
+              <div class="env-list" id="envModules"></div>
+              <button class="env-add" id="envAddModule">+ Add module</button>
+              <div class="env-head">Conda environment <span class="env-sub">one, activated after the modules</span></div>
+              <div class="env-list" id="envCondas"></div>
+              <button class="env-add" id="envAddConda">+ Add environment</button>
+              <div class="ssh-note">A plain name like <code>nextflow</code> or <code>samtools/1.21</code> becomes <code>module load …</code>. A line with spaces (e.g. <code>module purge</code>) runs as written.</div>
+              <div class="env-preview" id="envPreview"></div>
+              <div class="ssh-actions">
+                <button id="envSave" class="primary">Save</button>
+                <button id="envSaveRun">Save and run</button>
+                <button id="envCancel">Cancel</button>
+              </div>
+            </div>
+          </span>
           <select id="termSelect" class="terminal-only" title="Switch terminal" hidden></select>
           <button id="termNew" class="terminal-only" title="Open another terminal (the others keep running)">＋ New terminal</button>
           <button id="termKill" class="terminal-only" title="Close this terminal">🗑</button>
