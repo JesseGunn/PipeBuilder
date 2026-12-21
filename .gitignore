@@ -3,6 +3,7 @@ node_modules/
 
 # Built installers and unpacked app (rebuild with npm run dist)
 dist/
+dist-demo/
 
 # Example projects (separate git repositories of their own)
 EXAMPLES/
