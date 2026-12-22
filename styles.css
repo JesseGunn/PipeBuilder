@@ -1016,3 +1016,35 @@ body.demo .titlebar .title::after {
 
 .docker-state[hidden] { display: none; }
 .statusbar .right + .right { margin-left: 0; }
+
+/* nf-core import: the button sits under New block / Save grid; the popover opens below it */
+.new-block-row .nfcore-btn { margin-top: 4px; }
+.nfcore-pop {
+  position: fixed; z-index: 60; width: 380px; background: #252526; border: 1px solid #454545; border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+}
+.nfcore-pop[hidden] { display: none; }
+.nfcore-title { font-weight: 600; font-size: 13px; }
+.nfcore-step { color: var(--text); }
+.nfcore-links { display: flex; gap: 14px; padding-left: 16px; }
+.nfcore-links a { color: #3794ff; text-decoration: none; }
+.nfcore-links a:hover { text-decoration: underline; }
+.nfcore-pop input {
+  background: #3c3c3c; border: 1px solid #3c3c3c; color: var(--text); border-radius: 3px; padding: 5px 8px;
+  font: 12px Consolas, "Courier New", monospace;
+}
+.nfcore-pop input:focus { outline: none; border-color: var(--accent); }
+.nfcore-hint { color: var(--text-dim); line-height: 1.45; }
+.nfcore-hint code { font-size: 11px; color: #ce9178; }
+.nfcore-status { white-space: pre-wrap; line-height: 1.45; max-height: 200px; overflow-y: auto; }
+.nfcore-status:empty { display: none; }
+.nfcore-status.busy { color: var(--text-dim); }
+.nfcore-status.ok { color: #89d185; }
+.nfcore-status.warn { color: #e2c08d; }
+.nfcore-status.err { color: #f48771; }
+.nfcore-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.nfcore-actions button {
+  background: #3a3d41; color: var(--text); border: 1px solid #4a4a4a; border-radius: 3px; padding: 4px 14px; font: inherit; cursor: pointer;
+}
+.nfcore-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.nfcore-actions button:disabled { opacity: 0.5; cursor: default; }

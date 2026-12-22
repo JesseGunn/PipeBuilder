@@ -27,6 +27,7 @@
       "preload.js",
       "runner.js",
       "blockformat.js",
+      "nfcore.js",
       "remote.js",
       "terminal.js",
       "index.html",

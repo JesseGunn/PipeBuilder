@@ -4144,6 +4144,7 @@ function graphForRun() {
       inputs: (blockType(b).op === "publish" ? ins(b).slice(0, -1)
         : blockType(b).op === "mix" ? ins(b).slice(0, Math.max(2, mixCount(b))) : ins(b)).map((p) => p.name),
       outputs: blockType(b).outputs.map((p) => p.name),
+      optional: (blockType(b).inputs || []).filter((p) => p.optional).map((p) => p.name),
     })),
     connections: connections.map((c) => ({
       from: c.from.id, out: blockType(c.from).outputs[c.out].name,
@@ -5493,3 +5494,74 @@ refreshDocker();
 // Reopen the last Nextflow project, or show the empty explorer.
 showProject(null);
 api?.getLastProject().then((project) => { if (project) { showProject(project); openProjectPipeline(); } });
+
+// ---------- Import from nf-core ----------
+// The ⬇ nf-core buttons (Channels and Pipelines panels) open a small popover: links to nf-co.re to find a
+// module or pipeline, and a box for its GitHub link, nf-co.re page or name. nfcore.js (main process) fetches it
+// and writes each module as a project block in blocks/; a pipeline's modules all go in one folder.
+const nfPop = $("nfcorePop");
+function openNfCore(anchor) {
+  if (DEMO) { showLocked("Importing from nf-core"); return; }
+  const r = anchor.getBoundingClientRect();
+  nfPop.hidden = false;
+  nfPop.style.left = `${Math.min(r.left, window.innerWidth - nfPop.offsetWidth - 8)}px`;
+  nfPop.style.top = `${Math.min(r.bottom + 4, window.innerHeight - nfPop.offsetHeight - 8)}px`;
+  $("nfcoreInput").placeholder = anchor.closest("#pipelinesView") ? "e.g. nf-core/chipseq" : "e.g. samtools/sort";
+  if (!currentProject) setNfStatus("Open a project first: imported blocks are saved in its blocks/ folder.", "err");
+  $("nfcoreInput").focus();
+  $("nfcoreInput").select();
+}
+function setNfStatus(text, kind = "") {
+  const s = $("nfcoreStatus");
+  s.className = `nfcore-status ${kind}`;
+  s.textContent = text;
+}
+let nfBusy = false;
+async function runNfImport() {
+  const input = $("nfcoreInput").value.trim();
+  if (nfBusy || !input) return;
+  if (!currentProject) { setNfStatus("Open a project first: imported blocks are saved in its blocks/ folder.", "err"); return; }
+  nfBusy = true;
+  $("nfcoreImport").disabled = true;
+  setNfStatus("Fetching from GitHub…", "busy");
+  const off = api.onNfCoreProgress(({ done, total }) => setNfStatus(`Converting modules: ${done} of ${total}…`, "busy"));
+  try {
+    const res = await api.importNfCore(input);
+    if (!res.ok) { setNfStatus(res.error, "err"); return; }
+    const ok = res.blocks.filter((b) => b.dir), skipped = res.blocks.filter((b) => b.skipped), failed = res.blocks.filter((b) => b.error);
+    const s = (n) => (n === 1 ? "" : "s");
+    const lines = [];
+    if (res.kind === "module") {
+      const b = res.blocks[0];
+      lines.push(b.skipped ? `${b.title} is ${b.skipped}.` : `${b.updated ? "Updated" : "Added"} ${b.title} as a block in ${b.dir}/.`);
+      if (b.notes?.length) lines.push(`Note: ${b.notes.join("; ")}.`);
+    } else {
+      lines.push(`${res.title}: ${ok.length} module${s(ok.length)} added as blocks in blocks/${res.category}/.`);
+      if (skipped.length) lines.push(`${skipped.length} already in the project: ${skipped.map((b) => b.title).join(", ")}.`);
+      if (failed.length) lines.push(`${failed.length} couldn't be converted: ${failed.map((b) => `${b.title} (${b.error})`).join("; ")}.`);
+      if (res.bin.copied.length) lines.push(`Copied to bin/: ${res.bin.copied.join(", ")}.`);
+      if (res.bin.kept.length) lines.push(`Already in bin/ (kept yours): ${res.bin.kept.join(", ")}.`);
+      if (res.reference) lines.push(`Its README, workflows and configs are in ${res.reference}/, to see how it connects the blocks.`);
+    }
+    setNfStatus(lines.join("\n"), failed.length ? "warn" : "ok");
+    flashStatus(lines[0]);
+    await loadProjectBlocks();
+    refreshExplorer();
+    if (typeof loadBins === "function" && res.bin?.copied.length) loadBins();
+  } catch (err) {
+    setNfStatus(`Import failed: ${err.message}`, "err");
+  } finally {
+    off();
+    nfBusy = false;
+    $("nfcoreImport").disabled = false;
+  }
+}
+document.querySelectorAll(".nfcore-btn").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openNfCore(b); }));
+nfPop.querySelectorAll("a[data-url]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); api.openExternal(a.dataset.url); }));
+$("nfcoreImport").addEventListener("click", runNfImport);
+$("nfcoreClose").addEventListener("click", () => { nfPop.hidden = true; });
+$("nfcoreInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); runNfImport(); }
+  if (e.key === "Escape") nfPop.hidden = true;
+});
+document.addEventListener("mousedown", (e) => { if (!nfPop.hidden && !nfBusy && !nfPop.contains(e.target) && !e.target.closest(".nfcore-btn")) nfPop.hidden = true; });

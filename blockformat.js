@@ -32,7 +32,9 @@ function parseDescription(md) {
   const items = (lines = []) => lines.map((l) => l.match(ITEM_RE)).filter(Boolean)
     .map(([, name, meta, text]) => {
       const types = meta.split(",")[0].split("|").map((t) => t.trim().toLowerCase()).filter(Boolean);
-      return { name, meta: meta.trim(), types, type: types.join(" | "), text: text.trim() };
+      // "(fasta, optional)": an input that may be left unconnected (see runner.js inputDefault)
+      const optional = meta.split(",").slice(1).some((x) => /^\s*optional\s*$/i.test(x));
+      return { name, meta: meta.trim(), types, type: types.join(" | "), text: text.trim(), optional };
     });
 
   const errors = [];

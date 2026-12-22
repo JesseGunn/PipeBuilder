@@ -83,6 +83,12 @@ contextBridge.exposeInMainWorld("pipebuilder", {
   getRemoteSettings: () => ipcRenderer.invoke("remote:getSettings"),
   saveRemoteSettings: (s) => ipcRenderer.invoke("remote:saveSettings", s),
   openRunFolder: () => ipcRenderer.invoke("run:openFolder"),
+  importNfCore: (input) => ipcRenderer.invoke("nfcore:import", input),
+  onNfCoreProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on("nfcore:progress", listener);
+    return () => ipcRenderer.removeListener("nfcore:progress", listener);
+  },
   onRunEvent: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on("run:event", listener);

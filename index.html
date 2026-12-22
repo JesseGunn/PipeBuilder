@@ -68,6 +68,7 @@
         </div>
         <div class="new-block-row">
           <button id="newBlock" title="Make your own block. It's saved in the open project's blocks/ folder.">＋ New block…</button>
+          <button class="nfcore-btn" title="Import a module from nf-core (or any GitHub repository) as a block">⬇ nf-core…</button>
         </div>
         <p class="hint">Drag a module onto the grid to add its block. Drag from an output triangle to another block's input to connect them (types must match). Right-click a block to edit its script. Click a file to view it.</p>
         <ul class="tree" id="channelTree"></ul>
@@ -77,6 +78,7 @@
         <div class="panel-header">PRE-MADE PIPELINES</div>
         <div class="new-block-row">
           <button id="savePremade" title="Save the pipeline on the grid as a pre-made pipeline, so it can be dragged onto the grid of any project">＋ Save grid as a pipeline…</button>
+          <button class="nfcore-btn" title="Import an nf-core pipeline's modules as blocks">⬇ nf-core…</button>
         </div>
         <p class="hint">Drag a pipeline onto the grid to add all of its blocks and connections. Click a file to view it.</p>
         <ul class="tree" id="pipelineTree"></ul>
@@ -539,6 +541,23 @@
 
   <datalist id="bkTypeList"></datalist>
 
+  <!-- nf-core import: a link to nf-co.re and a box for a GitHub link or name (opened from the ⬇ nf-core buttons) -->
+  <div class="nfcore-pop" id="nfcorePop" hidden>
+    <div class="nfcore-title">Import from nf-core</div>
+    <div class="nfcore-step"><b>1.</b> Find a module or pipeline on nf-core:</div>
+    <div class="nfcore-links">
+      <a href="#" data-url="https://nf-co.re/modules">nf-co.re/modules ↗</a>
+      <a href="#" data-url="https://nf-co.re/pipelines">nf-co.re/pipelines ↗</a>
+    </div>
+    <div class="nfcore-step"><b>2.</b> Paste its GitHub link, its nf-co.re page or its name:</div>
+    <input id="nfcoreInput" type="text" spellcheck="false" />
+    <div class="nfcore-hint">Modules: <code>samtools/sort</code>, <code>https://nf-co.re/modules/fastqc</code> or a GitHub folder link. Pipelines: <code>nf-core/chipseq</code> or <code>https://github.com/nf-core/chipseq</code> (all its modules become blocks).</div>
+    <div class="nfcore-status" id="nfcoreStatus"></div>
+    <div class="nfcore-actions">
+      <button id="nfcoreImport" class="primary">Import</button>
+      <button id="nfcoreClose">Close</button>
+    </div>
+  </div>
   <script src="vendor/marked.umd.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/xterm/xterm.js"></script>

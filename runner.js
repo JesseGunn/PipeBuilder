@@ -118,6 +118,18 @@ function customLine(x, args, project) {
 //          connections: [{ from: id, out: name, to: id, in: name }] }
 // previewOutput: write `nextflow.preview.output = true`, only for hosts with Nextflow older than 25.10
 // (workflow outputs are standard from 25.10, and 26.04 and later reject the flag)
+// The "nothing" nf-core passes for an optional input, shaped like the k-th line of the process's input: section:
+// [] for a file, '' for a value, [[:], [], ...] for a tuple (an empty meta map first).
+function inputDefault(script, k) {
+  const body = script.match(/^[ \t]*input:[ \t]*\n([\s\S]*?)^[ \t]*output:/m)?.[1] || "";
+  const lines = body.split("\n").map((l) => l.replace(/\/\/.*$/, "").trim()).filter(Boolean);
+  const line = lines[k] || "";
+  const els = [...line.matchAll(/\b(val|path|file|env|each)\s*[\s(]\s*['"]?([A-Za-z_]\w*)/g)];
+  const one = ([, q, name]) => (q === "path" || q === "file" ? "[]" : /^meta\d*$/.test(name) ? "[:]" : "''");
+  if (/^tuple\b/.test(line)) return `[${els.map(one).join(", ")}]`;
+  return els[0] ? one(els[0]) : "[]";
+}
+
 function generateWorkflow(graph, project = null, { previewOutput = false } = {}) {
   const errors = []; // { blockId, message }
   const warnings = [];
@@ -152,9 +164,11 @@ function generateWorkflow(graph, project = null, { previewOutput = false } = {})
   const source = (src, out) => (src.kind === "custom" ? src.varName : `${src.alias}.out.${out}`);
   for (const [id, x] of info) {
     x.args = [];
-    for (const input of x.block.inputs) {
+    for (const [k, input] of x.block.inputs.entries()) {
       const c = incoming(id, input);
       const src = c && info.get(c.from);
+      // An optional input (e.g. from an nf-core module) left unconnected gets nf-core's "nothing": [] values
+      if (!src && !c && x.kind === "process" && (x.block.optional || []).includes(input)) { x.args.push(inputDefault(x.block.script, k)); continue; }
       if (!src) { errors.push({ blockId: id, message: `${x.block.title}: input "${input}" isn't connected` }); continue; }
       x.args.push(source(src, c.out));
     }

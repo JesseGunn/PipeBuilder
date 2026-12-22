@@ -148,6 +148,19 @@ function createWindow() {
 }
 
 // ---------- IPC handlers ----------
+// nf-core (or any GitHub) modules and pipelines -> blocks in the open project (see nfcore.js)
+ipcMain.handle("nfcore:import", async (event, input) => {
+  if (DEMO) return { ok: false, error: "Importing from nf-core is locked in the demo." };
+  try {
+    const res = await require("./nfcore").importSource(currentProject, input, {
+      onProgress: (done, total) => { if (!event.sender.isDestroyed()) event.sender.send("nfcore:progress", { done, total }); },
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 // Web links clicked in rendered Markdown open in the user's browser (http, https and mailto only)
 ipcMain.handle("shell:openExternal", (_e, url) => {
   if (typeof url !== "string" || !/^(https?:|mailto:)/i.test(url)) return false;
