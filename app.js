@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const api = window.pipebuilder; // bridge from preload.js
 
 // ---------- Edition (full or demo) ----------
-// The demo only has the blocks used by the Bacterial genome assembly pipeline, and making blocks is locked.
+// The demo only has the blocks used by the Read QC pipeline, and making blocks is locked.
 const APP = api?.info || {};
 const DEMO = !!APP.demo;
 const DEMO_ALLOWED = new Set(APP.allowed || []);

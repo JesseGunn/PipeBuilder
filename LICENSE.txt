@@ -17,6 +17,11 @@ copyright holder, you may not:
   4. sell, rent, lease, sublicense or otherwise make it available to anyone else;
   5. remove or change any copyright, licence or ownership notice.
 
+Public source. Where this source code is published (for example on GitHub), you may view it,
+and you may clone or download it and run it on your own computer to evaluate PipeBuilder. This
+does not allow any of the uses listed above, such as redistributing it or publishing changed
+versions.
+
 Demo edition. If you received the demo edition, you may install and run it only to evaluate
 PipeBuilder. Its locked features may not be unlocked, bypassed or worked around.
 
@@ -25,7 +30,8 @@ your own projects belong to you.
 
 Third-party components. PipeBuilder includes third-party software that keeps its own licence:
 Electron (MIT), marked (MIT; vendor/LICENSE-marked.md), DOMPurify (Apache-2.0 or MPL-2.0;
-vendor/LICENSE-dompurify.txt) and mermaid (MIT; vendor/LICENSE-mermaid.txt). The
+vendor/LICENSE-dompurify.txt) mermaid (MIT; vendor/LICENSE-mermaid.txt), xterm.js (MIT; vendor/xterm/LICENSE-xterm.txt) and
+node-pty (MIT). The
 bioinformatics tools that blocks run (FastQC, Flye, Prokka and so on) are not part of
 PipeBuilder: they are downloaded separately and are covered by their own licences.
 

@@ -1,0 +1,33 @@
+{
+  "name": "Read quality control",
+  "blocks": [
+    {"key": "samples_file", "module": "custom:file", "x": 300, "y": 0, "props": {"outName": "samplesheet", "path": "samplesheet.csv", "type": "any"}, "stubFile": "stub_samplesheet.csv"},
+    {"key": "rows", "module": "custom:splitCsv", "x": 340, "y": 125, "props": {"outName": "rows", "options": "header: true"}},
+    {"key": "read_pairs", "module": "custom:map", "x": 340, "y": 260, "props": {"outName": "read_pairs", "closure": "{ id, row -> tuple(row.sample, [file(row.fastq_1), file(row.fastq_2)]) }", "type": "fastq"}},
+    {"key": "single_reads", "module": "custom:flatMap", "x": 50, "y": 410, "props": {"outName": "single_reads", "closure": "{ sample, reads -> reads.collect { r -> tuple(sample, r) } }", "type": "fastq"}},
+    {"key": "fastqc", "module": "fastqc", "x": 0, "y": 575},
+    {"key": "fastp", "module": "fastp", "x": 600, "y": 575},
+    {"key": "fastqc_zips", "module": "custom:map", "x": 50, "y": 750, "props": {"outName": "fastqc_zips", "closure": "{ sample, zip -> zip }"}},
+    {"key": "fastp_json", "module": "custom:map", "x": 600, "y": 750, "props": {"outName": "fastp_json", "closure": "{ sample, json -> json }"}},
+    {"key": "reports", "module": "custom:mix", "x": 340, "y": 900, "props": {"outName": "reports"}},
+    {"key": "all_reports", "module": "custom:collect", "x": 340, "y": 1050, "props": {"outName": "all_reports"}},
+    {"key": "multiqc", "module": "multiqc", "x": 300, "y": 1200},
+    {"key": "publish", "module": "custom:publish", "x": 300, "y": 1400, "props": {"slots": [{"name": "fastqc_out", "path": "fastqc"}, {"name": "trimmed_out", "path": "trimmed"}, {"name": "multiqc_out", "path": "multiqc"}]}}
+  ],
+  "connections": [
+    {"from": "samples_file", "out": "out", "to": "rows", "in": "in"},
+    {"from": "rows", "out": "out", "to": "read_pairs", "in": "in"},
+    {"from": "read_pairs", "out": "out", "to": "single_reads", "in": "in"},
+    {"from": "single_reads", "out": "out", "to": "fastqc", "in": "reads"},
+    {"from": "read_pairs", "out": "out", "to": "fastp", "in": "reads"},
+    {"from": "fastqc", "out": "zip", "to": "fastqc_zips", "in": "in"},
+    {"from": "fastp", "out": "json", "to": "fastp_json", "in": "in"},
+    {"from": "fastqc_zips", "out": "out", "to": "reports", "in": "in1"},
+    {"from": "fastp_json", "out": "out", "to": "reports", "in": "in2"},
+    {"from": "reports", "out": "out", "to": "all_reports", "in": "in"},
+    {"from": "all_reports", "out": "out", "to": "multiqc", "in": "reports"},
+    {"from": "fastqc", "out": "html", "to": "publish", "in": "fastqc_out"},
+    {"from": "fastp", "out": "reads", "to": "publish", "in": "trimmed_out"},
+    {"from": "multiqc", "out": "report", "to": "publish", "in": "multiqc_out"}
+  ]
+}

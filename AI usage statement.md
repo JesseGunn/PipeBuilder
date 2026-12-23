@@ -53,6 +53,8 @@
 | marked (`vendor/marked.umd.js`) | 15.0.12 | npm | MIT (`vendor/LICENSE-marked.md`) |
 | DOMPurify (`vendor/purify.min.js`) | 3.2.6 | npm | Apache-2.0 or MPL-2.0 (`vendor/LICENSE-dompurify.txt`) |
 | mermaid (`vendor/mermaid.min.js`) | 11.4.1 | npm | MIT (`vendor/LICENSE-mermaid.txt`) |
+| xterm.js (`vendor/xterm/`) | see `vendor/xterm/` | npm | MIT (`vendor/xterm/LICENSE-xterm.txt`) |
+| node-pty | see `package.json` | npm | MIT |
 
 ### Channel blocks (`channels/`)
 
@@ -91,7 +93,8 @@
 
 ### Pre-made pipelines (`pipelines/`)
 
-- Pre-made pipelines rebuilt by Claude with PipeBuilder blocks from Jesse's own earlier projects (not part of this repository).
+- **`read_qc`:** a generic FastQC + fastp + MultiQC pipeline built by Claude from PipeBuilder blocks (22 Dec). `stub_samplesheet.csv` is made-up example data.
+- The earlier pre-made pipelines, which were rebuilt from Jesse's own projects, were removed before the repository was made public.
 
 ### Other content
 
@@ -112,5 +115,5 @@ Their findings were used for block defaults and descriptions.
 ## Things to note
 
 - The `EXAMPLES/` projects are Jesse's own and are not included in this repository. Any starter code they were built on can't be identified from the transcripts.
-- The nf-core catalogue (23 Nov) downloaded the nf-core/modules repository (MIT licence). That feature, its code and its download cache were all deleted the same day. None of it is in PipeBuilder now.
+- The nf-core catalogue (23 Nov) downloaded the nf-core/modules repository (MIT licence). That feature, its code and its download cache were all deleted the same day. None of it is in PipeBuilder now. (The later **nf-core** import button is different: it downloads a module or pipeline the user names from GitHub into their own project at run time; no nf-core code is bundled with the app.)
 - Testing: Claude tested features by driving the running app (Chrome DevTools Protocol), and with Nextflow stub runs and container runs in Docker. Jesse tested the app by hand.

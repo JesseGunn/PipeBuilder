@@ -35,4 +35,4 @@ Optional, for running pipelines:
 - `channels/`: the built-in blocks (`main.nf` + `description.md` each). `pipelines/`: pre-made pipelines.
 - `specifications.md`: the full design notes. `LLM_GUIDE.md`: the block format, condensed.
 
-Copyright © 2026 Jesse Gunn. All rights reserved. See `LICENSE.txt`.
+Copyright © 2026 Jesse Gunn. All rights reserved. The source is published so you can read it, and clone and run it to try PipeBuilder out; it is not open source. See `LICENSE.txt` for what is and isn't allowed.

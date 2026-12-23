@@ -1,0 +1,2 @@
+sample,fastq_1,fastq_2
+sample1,.pipebuilder/stub/data/sample1_R1.fastq.gz,.pipebuilder/stub/data/sample1_R2.fastq.gz

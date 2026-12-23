@@ -22,12 +22,12 @@ const PROJECT_FOLDERS = ["modules", "bin", "data"];
 if (process.env.PIPEBUILDER_USER_DATA) app.setPath("userData", process.env.PIPEBUILDER_USER_DATA);
 
 // ---------- Demo edition ----------
-// The demo has only the blocks used by the first pre-made pipeline (bacterial genome assembly), and
+// The demo has only the blocks used by the demo pre-made pipeline (read_qc), and
 // making blocks is locked. It's turned on by "pipebuilderDemo": true in package.json (set by
 // npm run dist:demo), by --demo on the command line (npm run start:demo) or by PIPEBUILDER_DEMO=1.
 const PKG = require("./package.json");
 const DEMO = !!PKG.pipebuilderDemo || process.argv.includes("--demo") || process.env.PIPEBUILDER_DEMO === "1";
-const DEMO_PIPELINE = "bacterial_genome_assembly";
+const DEMO_PIPELINE = "read_qc";
 const COPYRIGHT = "Copyright © 2026 Jesse Gunn. All rights reserved.";
 const APP_NAME = DEMO ? "PipeBuilder Demo" : "PipeBuilder";
 // Module ids (e.g. "fastqc", "samtools/sort", "custom:map") the demo allows
@@ -55,7 +55,7 @@ ipcMain.handle("app:about", (event) => dialog.showMessageBox(BrowserWindow.fromW
     "Proprietary software. Copying, modifying, reverse engineering or distributing PipeBuilder, in whole or in part, "
       + "without the written permission of the copyright holder is prohibited. See LICENSE.txt.",
     "Third-party components (Electron, marked, DOMPurify, mermaid) keep their own licences.",
-    ...(DEMO ? ["Demo edition: only the blocks of the Bacterial genome assembly pipeline are included, and making blocks is locked."] : []),
+    ...(DEMO ? ["Demo edition: only the blocks of the Read QC pipeline are included, and making blocks is locked."] : []),
   ].join("\n\n"),
 }));
 
